@@ -1,0 +1,103 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import ClassVar, Self
+
+from fastapi_mongo_base.models import BaseEntity, TenantScopedEntity
+from fastapi_mongo_base.utils.bsontools import decimal_amount
+from pydantic import Field, field_validator
+from pymongo import ASCENDING, IndexModel
+
+
+class GiftCode(TenantScopedEntity):
+    code: str
+    max_uses: int
+    redeemed_count: int = 0
+    reward_coins: Decimal | None = None
+    reward_days: int | None = None
+    expires_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC) + timedelta(days=7)
+    )
+    created_by: str
+    is_active: bool = True
+
+    @field_validator("reward_coins", mode="before")
+    @classmethod
+    def validate_reward_coins(cls, value: Decimal | None) -> Decimal | None:
+        return decimal_amount(value)
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("tenant_id", ASCENDING), ("code", ASCENDING)],
+                unique=True,
+                # Scoped to GiftCode docs only -- this collection is shared
+                # with GiftCodeRedemption, which also has a `code` field but
+                # must allow many redemptions of the same code (by
+                # different users).
+                partialFilterExpression={
+                    "code": {"$exists": True},
+                    "max_uses": {"$exists": True},
+                },
+            ),
+        ]
+
+    @classmethod
+    async def get_by_code(cls, tenant_id: str, code: str) -> Self | None:
+        query = cls.get_queryset(tenant_id=tenant_id, code=code)
+        return await cls.find_one(query)
+
+
+class GiftCodeRedemption(TenantScopedEntity):
+    code: str
+    redeemed_by_user_id: str
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("tenant_id", ASCENDING),
+                    ("code", ASCENDING),
+                    ("redeemed_by_user_id", ASCENDING),
+                ],
+                unique=True,
+                partialFilterExpression={"redeemed_by_user_id": {"$exists": True}},
+            ),
+        ]
+
+
+class ReferralRewardGrant(TenantScopedEntity):
+    referrer_user_id: str
+    referee_user_id: str
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("tenant_id", ASCENDING), ("referee_user_id", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"referee_user_id": {"$exists": True}},
+            ),
+        ]
+
+
+class RewardSettings(TenantScopedEntity):
+    reward_coins: Decimal = Decimal(50)
+    reward_days: int = 7
+
+    @field_validator("reward_coins", mode="before")
+    @classmethod
+    def validate_reward_coins(cls, value: Decimal) -> Decimal:
+        return decimal_amount(value)
+
+    @classmethod
+    async def get_or_create(cls, tenant_id: str) -> Self:
+        settings = await cls.find_one({"tenant_id": tenant_id})
+        if settings is None:
+            settings = cls(tenant_id=tenant_id)
+            await settings.save()
+        return settings

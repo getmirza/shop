@@ -1,0 +1,129 @@
+from fastapi import Header, Request
+from fastapi_mongo_base.errors.status import ForbiddenError
+from fastapi_mongo_base.utils import usso_routes
+from fastapi_mongo_base.utils.usso.principals import (
+    is_service_request,
+    is_service_user,
+)
+
+from . import services, webhooks
+from .models import GiftCode, RewardSettings
+from .schemas import (
+    GiftCodeCreateSchema,
+    GiftCodeRedeemSchema,
+    GiftCodeSchema,
+    RedeemResult,
+    RewardSettingsSchema,
+    RewardSettingsUpdateSchema,
+    USSOReferWebhookSchema,
+)
+
+
+class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
+    model = GiftCode
+    schema = GiftCodeSchema
+    resource = "reward"
+
+    def config_routes(self, **kwargs: object) -> None:
+        self.router.add_api_route(
+            "/gift-codes",
+            self.create_gift_code,
+            methods=["POST"],
+            response_model=GiftCodeSchema,
+            status_code=201,
+        )
+        self.router.add_api_route(
+            "/gift-codes/redeem",
+            self.redeem_gift_code,
+            methods=["POST"],
+            response_model=RedeemResult,
+        )
+        self.router.add_api_route(
+            "/settings",
+            self.get_reward_settings,
+            methods=["GET"],
+            response_model=RewardSettingsSchema,
+        )
+        self.router.add_api_route(
+            "/settings",
+            self.update_reward_settings,
+            methods=["PATCH"],
+            response_model=RewardSettingsSchema,
+        )
+        self.router.add_api_route(
+            "/webhooks/usso-refer",
+            self.receive_usso_referral,
+            methods=["POST"],
+            status_code=204,
+        )
+
+    async def create_gift_code(
+        self,
+        request: Request,
+        data: GiftCodeCreateSchema,
+    ) -> GiftCode:
+        user = await self.get_user(request)
+        await self.authorize(action="admin", user=user, filter_data=None)
+        gift_code = GiftCode(
+            tenant_id=user.tenant_id,
+            created_by=user.user_id,
+            **data.model_dump(),
+        )
+        await gift_code.save()
+        return gift_code
+
+    async def redeem_gift_code(
+        self,
+        request: Request,
+        data: GiftCodeRedeemSchema,
+    ) -> RedeemResult:
+        user = await self.get_user(request)
+        if not (is_service_request(request) or is_service_user(user)):
+            raise ForbiddenError()
+        await self.authorize(
+            action="create",
+            user=user,
+            filter_data={"user_id": data.redeeming_user_id},
+        )
+        return await services.redeem_gift_code(
+            tenant_id=user.tenant_id,
+            code=data.code,
+            redeeming_user_id=data.redeeming_user_id,
+            workspace_id=data.workspace_id,
+        )
+
+    async def get_reward_settings(self, request: Request) -> RewardSettings:
+        user = await self.get_user(request)
+        await self.authorize(action="admin", user=user, filter_data=None)
+        return await RewardSettings.get_or_create(user.tenant_id)
+
+    async def update_reward_settings(
+        self,
+        request: Request,
+        data: RewardSettingsUpdateSchema,
+    ) -> RewardSettings:
+        user = await self.get_user(request)
+        await self.authorize(action="admin", user=user, filter_data=None)
+        settings = await RewardSettings.get_or_create(user.tenant_id)
+        for field, value in data.model_dump(
+            exclude_none=True,
+            exclude_unset=True,
+        ).items():
+            setattr(settings, field, value)
+        await settings.save()
+        return settings
+
+    async def receive_usso_referral(
+        self,
+        data: USSOReferWebhookSchema,
+        x_webhook_secret: str | None = Header(
+            default=None,
+            alias="X-Webhook-Secret",
+        ),
+    ) -> None:
+        # USSO is configured per tenant to send this custom shared-secret header.
+        webhooks.verify_usso_webhook_secret(x_webhook_secret)
+        await webhooks.grant_referral_reward(data.tenant_id, data)
+
+
+router = RewardsRouter(prefix="/rewards").router

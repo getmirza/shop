@@ -1,0 +1,217 @@
+import asyncio
+from typing import ClassVar, Self
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import Request
+from fastapi_mongo_base.utils import usso_routes
+from usso import UserData
+
+from apps.rewards import webhooks
+from server.config import Settings
+
+
+class FakeEnrollmentResponse:
+    def raise_for_status(self) -> None:
+        return None
+
+
+class FakeAccountingClient:
+    posts: ClassVar[list[dict[str, object]]] = []
+    token_requests: ClassVar[list[str]] = []
+
+    def __init__(self, tenant_id: str) -> None:
+        self.tenant_id = tenant_id
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: object,
+    ) -> None:
+        return None
+
+    async def get_token(self, scope: str) -> None:
+        self.token_requests.append(scope)
+
+    async def post(
+        self, *, url: str, json: dict[str, object]
+    ) -> FakeEnrollmentResponse:
+        self.posts.append({"url": url, "json": json, "tenant_id": self.tenant_id})
+        return FakeEnrollmentResponse()
+
+
+def patch_user(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tenant_id: str,
+    user_id: str = "user-1",
+    scopes: list[str] | None = None,
+    claims: dict[str, object] | None = None,
+) -> None:
+    user = UserData(
+        sub=user_id,
+        tenant_id=tenant_id,
+        scopes=scopes,
+        claims=claims,
+    )
+
+    async def fake_get_user(
+        self: object,
+        request: Request,
+        **kwargs: object,
+    ) -> UserData:
+        await asyncio.sleep(0)
+        return user
+
+    monkeypatch.setattr(
+        usso_routes.AbstractUSSORouterBase,
+        "get_user",
+        fake_get_user,
+    )
+
+
+@pytest.mark.asyncio
+async def test_admin_routes_reject_non_admin_scope(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    patch_user(
+        monkeypatch,
+        tenant_id=tenant_id,
+        scopes=["create:finance/shop/reward"],
+    )
+
+    responses = [
+        await client.post("/rewards/gift-codes", json={"max_uses": 1}),
+        await client.get("/rewards/settings"),
+        await client.patch("/rewards/settings", json={"reward_days": 10}),
+    ]
+
+    assert [response.status_code for response in responses] == [403, 403, 403]
+
+
+@pytest.mark.asyncio
+async def test_admin_routes_accept_admin_scope(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    patch_user(
+        monkeypatch,
+        tenant_id=tenant_id,
+        user_id="admin-1",
+        scopes=["admin:finance/shop/reward"],
+    )
+
+    created = await client.post(
+        "/rewards/gift-codes",
+        json={"max_uses": 3, "reward_coins": "125", "reward_days": 30},
+    )
+    settings = await client.get("/rewards/settings")
+    updated = await client.patch(
+        "/rewards/settings",
+        json={"reward_coins": "80", "reward_days": 12},
+    )
+
+    assert created.status_code == 201
+    assert created.json()["created_by"] == "admin-1"
+    assert created.json()["max_uses"] == 3
+    assert settings.status_code == 200
+    assert settings.json()["reward_days"] == 7
+    assert updated.status_code == 200
+    assert updated.json()["reward_coins"] == "80"
+    assert updated.json()["reward_days"] == 12
+
+
+@pytest.mark.asyncio
+async def test_redeem_route_rejects_plain_end_user_self_call(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    patch_user(monkeypatch, tenant_id=tenant_id, user_id="user-1")
+
+    response = await client.post(
+        "/rewards/gift-codes/redeem",
+        json={"code": "anything", "redeeming_user_id": "user-1"},
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_webhook_rejects_missing_and_wrong_secret(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
+    payload = {
+        "event": "referral.used",
+        "tenant_id": f"tenant-{uuid4()}",
+        "referral_code": "ABC123",
+        "referrer_user_id": "referrer-1",
+        "invitee_user_id": f"invitee-{uuid4()}",
+        "usage_count": 1,
+    }
+
+    missing = await client.post("/rewards/webhooks/usso-refer", json=payload)
+    wrong = await client.post(
+        "/rewards/webhooks/usso-refer",
+        json=payload,
+        headers={"X-Webhook-Secret": "wrong-secret"},
+    )
+
+    assert missing.status_code == 403
+    assert wrong.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_webhook_duplicate_delivery_is_idempotent(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeAccountingClient.posts = []
+    FakeAccountingClient.token_requests = []
+    monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
+    monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
+    payload = {
+        "event": "referral.used",
+        "tenant_id": f"tenant-{uuid4()}",
+        "referral_code": "ABC123",
+        "referrer_user_id": "referrer-1",
+        "invitee_user_id": f"invitee-{uuid4()}",
+        "usage_count": 1,
+    }
+    headers = {"X-Webhook-Secret": "correct-secret"}
+
+    first = await client.post(
+        "/rewards/webhooks/usso-refer",
+        json=payload,
+        headers=headers,
+    )
+    second = await client.post(
+        "/rewards/webhooks/usso-refer",
+        json=payload,
+        headers=headers,
+    )
+
+    assert first.status_code == 204
+    assert second.status_code == 204
+    assert len(FakeAccountingClient.posts) == 2
+    assert FakeAccountingClient.token_requests == [
+        "create:finance/saas/enrollment",
+    ]
+    rewarded_users = {
+        post["json"]["user_id"]
+        for post in FakeAccountingClient.posts
+    }
+    assert rewarded_users == {
+        payload["referrer_user_id"],
+        payload["invitee_user_id"],
+    }

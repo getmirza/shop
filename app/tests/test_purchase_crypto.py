@@ -1,0 +1,213 @@
+import asyncio
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi_mongo_base.core.exceptions import BaseHTTPException
+
+from apps.purchase.crypto import CRYPTO_IPG_NAME
+from apps.purchase.models import Purchase
+from apps.purchase.services import (
+    create_proposal,
+    start_purchase,
+    verify_payment,
+    verify_purchase,
+)
+from utils.ipg import PaymentSchema, PaymentStatus
+
+
+def _open_purchase(**kwargs: object) -> Purchase:
+    data = {
+        "uid": "purchase-1",
+        "tenant_id": "tenant-1",
+        "user_id": "user-1",
+        "wallet_id": "wallet-1",
+        "amount": Decimal("1000000"),
+        "currency": "IRR",
+        "description": "test purchase",
+        "callback_url": "https://panel.uln.me/dashboard/account/billing/",
+        "available_ipgs": ["ipg", "crypto"],
+        "status": PaymentStatus.INIT,
+        "tries": {},
+    }
+    data.update(kwargs)
+    return Purchase.model_construct(**data)
+
+
+async def _fake_save(
+    self: Purchase, *args: object, **kwargs: object
+) -> Purchase:
+    del args, kwargs
+    await asyncio.sleep(0)
+    return self
+
+
+@pytest.mark.asyncio
+async def test_start_purchase_crypto_stores_try_and_returns_panel_url() -> None:
+    purchase = _open_purchase()
+    crypto_payment = PaymentSchema(
+        uid="pay_1",
+        ipg=CRYPTO_IPG_NAME,
+        status=PaymentStatus.PENDING,
+        wallet_address="TADDR",
+        network="TRON",
+        crypto_amount=Decimal("1.00"),
+        crypto_currency="USDT",
+        payment_url="https://crypto.uln.me/pay/pay_1",
+    )
+
+    with (
+        patch(
+            "apps.purchase.services.create_crypto_payment",
+            AsyncMock(return_value=crypto_payment),
+        ) as create_crypto,
+        patch.object(Purchase, "save", _fake_save),
+        patch(
+            "apps.purchase.services.panel_checkout_url",
+            return_value="https://panel.uln.me/dashboard/account/billing/checkout/?purchase_id=x",
+        ),
+    ):
+        result = await start_purchase(
+            purchase,
+            tenant_id="tenant-1",
+            ipg="crypto",
+            network="TRON",
+        )
+
+    create_crypto.assert_awaited_once()
+    assert result["status"] is True
+    assert result["ipg"] == "crypto"
+    assert result["crypto"]["wallet_address"] == "TADDR"
+    assert "checkout" in result["url"]
+    assert purchase.tries["pay_1"].wallet_address == "TADDR"
+    assert purchase.status is PaymentStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_start_purchase_rejects_unknown_crypto_network() -> None:
+    purchase = _open_purchase()
+    with pytest.raises(BaseHTTPException) as exc:
+        await start_purchase(
+            purchase,
+            tenant_id="tenant-1",
+            ipg="crypto",
+            network="BITCOIN",
+        )
+    assert exc.value.error_code == "unsupported_crypto_network"
+
+
+@pytest.mark.asyncio
+async def test_verify_payment_refetches_crypto_status() -> None:
+    trial = PaymentSchema(
+        uid="pay_1",
+        ipg="crypto",
+        status=PaymentStatus.PENDING,
+    )
+    paid = PaymentSchema(
+        uid="pay_1",
+        ipg="crypto",
+        status=PaymentStatus.SUCCESS,
+    )
+    client = MagicMock()
+    with patch(
+        "apps.purchase.services.get_crypto_payment",
+        AsyncMock(return_value=paid),
+    ):
+        status = await verify_payment(client, trial)
+    assert status is PaymentStatus.SUCCESS
+
+
+@pytest.mark.asyncio
+async def test_verify_purchase_marks_crypto_success_without_proposal() -> None:
+    trial = PaymentSchema(
+        uid="pay_1",
+        ipg="crypto",
+        status=PaymentStatus.PENDING,
+    )
+    purchase = _open_purchase(
+        status=PaymentStatus.PENDING,
+        tries={"pay_1": trial},
+        basket_id=None,
+    )
+
+    with (
+        patch(
+            "apps.purchase.services.verify_payment",
+            AsyncMock(return_value=PaymentStatus.SUCCESS),
+        ),
+        patch.object(Purchase, "save", _fake_save),
+        patch(
+            "apps.purchase.services.AccountingClient",
+        ) as accounting,
+    ):
+        updated = await verify_purchase("tenant-1", purchase)
+        proposal = await create_proposal(updated)
+
+    accounting.assert_not_called()
+    assert proposal is None
+    assert updated.status is PaymentStatus.SUCCESS
+
+
+@pytest.mark.asyncio
+async def test_handle_crypto_callback_fulfills_basket() -> None:
+    from apps.purchase.crypto import handle_crypto_callback
+
+    trial = PaymentSchema(
+        uid="pay_1",
+        ipg="crypto",
+        status=PaymentStatus.PENDING,
+    )
+    purchase = _open_purchase(
+        uid="purchase-1",
+        status=PaymentStatus.PENDING,
+        tries={"pay_1": trial},
+        basket_id="basket-1",
+    )
+
+    paid = _open_purchase(
+        uid="purchase-1",
+        status=PaymentStatus.SUCCESS,
+        tries={"pay_1": trial},
+        basket_id="basket-1",
+    )
+
+    with (
+        patch(
+            "apps.purchase.models.Purchase.get_by_uid",
+            AsyncMock(return_value=purchase),
+        ),
+        patch(
+            "apps.purchase.services.verify_purchase",
+            AsyncMock(return_value=paid),
+        ),
+        patch(
+            "apps.purchase.services.fulfill_paid_purchase",
+            AsyncMock(return_value=paid),
+        ) as fulfill,
+    ):
+        result = await handle_crypto_callback(
+            "purchase-1",
+            {"id": "pay_1", "status": "paid"},
+        )
+
+    fulfill.assert_awaited_once()
+    assert result.status is PaymentStatus.SUCCESS
+
+
+@pytest.mark.asyncio
+async def test_handle_crypto_callback_rejects_unknown_payment() -> None:
+    from apps.purchase.crypto import handle_crypto_callback
+
+    purchase = _open_purchase(tries={})
+    with (
+        patch(
+            "apps.purchase.models.Purchase.get_by_uid",
+            AsyncMock(return_value=purchase),
+        ),
+        pytest.raises(BaseHTTPException) as exc,
+    ):
+        await handle_crypto_callback(
+            "purchase-1",
+            {"id": "pay_other", "status": "paid"},
+        )
+    assert exc.value.error_code == "unknown_crypto_payment"
