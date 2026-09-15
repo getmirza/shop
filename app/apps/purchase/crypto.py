@@ -40,6 +40,10 @@ def merge_available_ipgs(ipgs: list[str] | None) -> list[str]:
         item.lower() for item in merged
     }:
         merged.append(CRYPTO_IPG_NAME)
+    if Settings.jibit_ipg_enabled and "jibit-ipg" not in {
+        str(item).lower() for item in merged
+    }:
+        merged.append("jibit-ipg")
     return merged
 
 
