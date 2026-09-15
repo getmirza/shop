@@ -2,6 +2,7 @@ from fastapi import APIRouter
 from fastapi_mongo_base.core import app_factory
 
 from apps.basket.routes import router as basket_router
+from apps.product.routes import public_router as product_public_router
 from apps.product.routes import router as product_router
 from apps.purchase.routes import router as purchase_router
 from apps.rewards.routes import router as rewards_router
@@ -23,4 +24,5 @@ for router in [
 ]:
     server_router.include_router(router)
 
+app.include_router(product_public_router, prefix=config.Settings.base_path)
 app.include_router(server_router, prefix=config.Settings.base_path)

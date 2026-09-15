@@ -188,6 +188,11 @@ class BasketCreateSchema(BaseModel):
     meta_data: dict[str, object] | None = None
 
 
+class InvoiceSettlementSchema(BaseModel):
+    invoice_id: str
+    callback_url: str | None = None
+
+
 class BasketUpdateSchema(BaseModel):
     status: Literal["active", "inactive", "paid", "reserve", "cancel"] | None = None
     items: list[BasketItemSchema] | None = None

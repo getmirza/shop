@@ -16,23 +16,25 @@ class Settings(config.Settings):
 
     base_dir: Path = Path(__file__).resolve().parent.parent
     base_path: str = "/api/shop/v1"
-    core_url: str = os.getenv("CORE_URL", "https://saas.uln.me")
+    core_url: str = os.getenv("CORE_URL", "https://getmirza.ir")
     accounting_service_url: str = os.getenv(
-        "ACCOUNTING_SERVICE_URL", default="https://wallets.uln.me"
+        "ACCOUNTING_SERVICE_URL", default="https://getmirza.ir/api/accounting/v1"
     )
     usso_webhook_secret: str = os.getenv("USSO_WEBHOOK_SECRET", "")
 
     coverage_dir: Path = base_dir / "htmlcov"
     currency: str = "IRR"
-    shop_public_url: str = os.getenv("SHOP_PUBLIC_URL", "https://shop.uln.me")
-    panel_url: str = os.getenv("PANEL_URL", "https://panel.uln.me")
+    shop_public_url: str = os.getenv("SHOP_PUBLIC_URL", "https://getmirza.ir")
+    panel_url: str = os.getenv("PANEL_URL", "https://getmirza.ir")
     crypto_ipg_url: str = os.getenv(
-        "CRYPTO_IPG_URL", "https://crypto.uln.me/api/crypto/v1"
+        "CRYPTO_IPG_URL", "https://getmirza.ir/api/crypto/v1"
     )
     crypto_ipg_api_key: str = os.getenv("CRYPTO_IPG_API_KEY", "")
     crypto_default_network: str = os.getenv("CRYPTO_DEFAULT_NETWORK", "TRON")
     # Provisional list price: 1 coin = 1 US cent. FX conversion lives in crypto-ipg.
     coin_usd: str = os.getenv("COIN_USD", "0.01")
+    # Tenant whose active products are exposed on the public catalog endpoint.
+    shop_public_tenant: str = os.getenv("SHOP_PUBLIC_TENANT", "")
 
     @classmethod
     def get_log_config(cls, console_level: str = "INFO", **kwargs: object) -> dict:

@@ -5,7 +5,7 @@ from usso.integrations.fastapi import USSOAuthentication
 
 
 def get_usso(raise_exception: bool = False) -> USSOAuthentication:
-    usso_base_url = os.getenv("USSO_BASE_URL") or "https://usso.uln.me"
+    usso_base_url = os.getenv("USSO_BASE_URL") or "https://sso.getmirza.ir"
 
     usso = USSOAuthentication(
         jwt_config=AuthConfig(

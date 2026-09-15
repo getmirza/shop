@@ -18,11 +18,13 @@ from .schemas import (
     BasketItemCreateSchema,
     BasketStatusEnum,
     BasketUpdateSchema,
+    InvoiceSettlementSchema,
 )
 from .services import (
     apply_discount,
     buy_basket,
     create_checkout_basket_url,
+    create_invoice_settlement_checkout,
     validate_basket,
 )
 
@@ -34,6 +36,12 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
     def config_routes(self, **kwargs: object) -> None:
         super().config_routes(**kwargs)
 
+        self.router.add_api_route(
+            "/settle-invoice",
+            self.settle_invoice,
+            methods=["POST"],
+            response_model=RedirectUrlSchema,
+        )
         self.router.add_api_route(
             "/items/purchase",
             self.purchasse_exclusive_item,
@@ -179,6 +187,34 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
             usso_routes.AbstractTenantUSSORouter, self
         ).delete_item(request, uid)
         return basket.detail
+
+    async def settle_invoice(
+        self,
+        request: Request,
+        data: InvoiceSettlementSchema,
+    ) -> RedirectUrlSchema:
+        user = await self.get_user(request)
+        url = await create_invoice_settlement_checkout(
+            invoice_id=data.invoice_id,
+            tenant_id=user.tenant_id,
+            user_id=user.user_id,
+            workspace_id=getattr(user, "workspace_id", None),
+            callback_url=data.callback_url,
+        )
+        # purchase_id is stamped on the basket during checkout creation
+        from .models import Basket as BasketModel
+
+        basket = await BasketModel.find_one(
+            {
+                "tenant_id": user.tenant_id,
+                "invoice_id": data.invoice_id,
+                "is_deleted": False,
+            }
+        )
+        return RedirectUrlSchema(
+            redirect_url=url,
+            purchase_id=basket.purchase_id if basket else None,
+        )
 
     async def purchasse_exclusive_item(
         self,

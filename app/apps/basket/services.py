@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from decimal import Decimal
 
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from ufaas.services import AccountingClient
@@ -8,7 +9,14 @@ from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
 from apps.tenant.models import Tenant
 from server.config import Settings
-from utils.saas import AcquisitionType, EnrollmentCreateSchema, EnrollmentSchema
+from utils.currency import Currency
+from utils.saas import (
+    AcquisitionType,
+    EnrollmentCreateSchema,
+    EnrollmentSchema,
+    InvoiceSchema,
+    InvoiceStatus,
+)
 from utils.wallets import get_or_create_user_wallet
 
 from .models import Basket
@@ -119,6 +127,59 @@ async def create_checkout_basket_url(
     return checkout_url_for_purchase(payment)
 
 
+async def create_invoice_settlement_checkout(
+    *,
+    invoice_id: str,
+    tenant_id: str,
+    user_id: str,
+    workspace_id: str | None = None,
+    callback_url: str | None = None,
+) -> str:
+    async with AccountingClient(tenant_id) as client:
+        await client.get_token("read:finance/saas/invoice")
+        response = await client.get(
+            url=f"{Settings.core_url}/api/saas/v1/invoices/{invoice_id}"
+        )
+        response.raise_for_status()
+        invoice = InvoiceSchema.model_validate(response.json())
+
+    if invoice.tenant_id != tenant_id:
+        raise BaseHTTPException(403, "invoice_access_denied", "Invoice access denied")
+    owns_invoice = invoice.user_id == user_id
+    shares_workspace = bool(
+        invoice.workspace_id and invoice.workspace_id == workspace_id
+    )
+    if not (owns_invoice or shares_workspace):
+        raise BaseHTTPException(403, "invoice_access_denied", "Invoice access denied")
+    if invoice.status != InvoiceStatus.pending:
+        raise BaseHTTPException(
+            409,
+            "invoice_not_pending",
+            f"Invoice is {invoice.status.value}",
+        )
+
+    item = BasketItemSchema(
+        uid=invoice.uid,
+        name=f"تسویه بدهی پس‌پرداخت {invoice.period_jalali}",
+        unit_price=invoice.irr_amount,
+        currency=Currency.IRR,
+        quantity=Decimal(1),
+        item_type=ItemType.saas_package,
+        bundles=[{"asset": "coin", "quota": invoice.coin_amount}],
+        meta_data={"invoice_id": invoice.uid},
+    )
+    basket = await Basket(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        workspace_id=invoice.workspace_id,
+        callback_url=callback_url,
+        invoice_id=invoice.uid,
+        currency=Currency.IRR,
+        items={item.uid: item},
+    ).save()
+    return await create_checkout_basket_url(basket, callback_url)
+
+
 async def create_saas_enrollment(
     client: AccountingClient, basket: Basket, item: BasketItemSchema
 ) -> EnrollmentSchema | None:
@@ -137,6 +198,7 @@ async def create_saas_enrollment(
         bundles=item.bundles,
         price=item.price,
         invoice_id=basket.invoice_id,
+        purchase_id=basket.purchase_id,
         duration=item.plan_duration,
         status="active",
         acquisition_type=AcquisitionType.purchased,

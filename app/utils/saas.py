@@ -57,6 +57,7 @@ class EnrollmentCreateSchema(BaseModel):
 
     price: Decimal = Decimal(0)
     invoice_id: str | None = None
+    purchase_id: str | None = None
     start_at: datetime = Field(default_factory=datetime.now)
     expire_at: datetime | None = None
     duration: int | None = Field(None, description="Duration in days")
@@ -141,3 +142,26 @@ class EnrollmentSchema(EnrollmentCreateSchema, TenantUserEntitySchema):
 
 class EnrollmentDetailSchema(EnrollmentSchema):
     leftover_bundles: list[Bundle]
+
+
+class InvoiceStatus(StrEnum):
+    pending = "pending"
+    paid = "paid"
+    void = "void"
+
+
+class InvoiceSchema(BaseModel):
+    uid: str
+    tenant_id: str
+    user_id: str
+    workspace_id: str | None = None
+    period_jalali: str
+    asset: str = "coin"
+    coin_amount: Decimal
+    irr_amount: Decimal
+    status: InvoiceStatus
+
+    @field_validator("coin_amount", "irr_amount", mode="before")
+    @classmethod
+    def validate_invoice_amounts(cls, value: Decimal) -> Decimal:
+        return decimal_amount(value)
