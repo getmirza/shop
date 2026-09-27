@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
+from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from fastapi_mongo_base.schemas import (
     BaseEntitySchema,
 )
@@ -58,14 +59,44 @@ def get_payment_ipg_url(ipg: str) -> str:
     return f"{Settings.core_url}/api/{ipg}/v1/payments"
 
 
+def provider_payment_amount(ipg: str, amount: Decimal) -> Decimal:
+    if ipg.lower() != "payping":
+        return amount
+    if amount % Decimal(10) != 0:
+        raise BaseHTTPException(
+            400,
+            "invalid_payping_amount",
+            "PayPing amounts must convert exactly from rial to toman",
+        )
+    return amount / Decimal(10)
+
+
+def ipg_request_headers(ipg: str) -> dict[str, str] | None:
+    if ipg.lower() != "payping":
+        return None
+    if not Settings.payping_service_api_key:
+        raise BaseHTTPException(
+            503,
+            "payping_not_configured",
+            "PayPing service API key is not configured",
+        )
+    return {"X-API-Key": Settings.payping_service_api_key}
+
+
 async def create_payment(
     tenant_id: str, ipg: str, ipg_schema: IPGPaymentSchema
 ) -> PaymentSchema:
     payment_ipg_url = get_payment_ipg_url(ipg)
+    headers = ipg_request_headers(ipg)
+    provider_payload = ipg_schema.model_copy(
+        update={"amount": provider_payment_amount(ipg, ipg_schema.amount)}
+    )
     async with AccountingClient(tenant_id) as client:
         await client.get_token("create:finance/ipg/payment")
         response = await client.post(
-            url=payment_ipg_url, json=ipg_schema.model_dump(mode="json")
+            url=payment_ipg_url,
+            json=provider_payload.model_dump(mode="json"),
+            headers=headers,
         )
         response.raise_for_status()
 

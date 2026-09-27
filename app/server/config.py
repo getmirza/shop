@@ -31,6 +31,7 @@ class Settings(config.Settings):
     )
     crypto_ipg_api_key: str = os.getenv("CRYPTO_IPG_API_KEY", "")
     jibit_ipg_enabled: bool = os.getenv("JIBIT_IPG_ENABLED", "false").lower() in {"1", "true", "yes"}
+    payping_service_api_key: str = os.getenv("PAYPING_SERVICE_API_KEY", "")
     crypto_default_network: str = os.getenv("CRYPTO_DEFAULT_NETWORK", "TRON")
     # Provisional list price: 1 coin = 1 US cent. FX conversion lives in crypto-ipg.
     coin_usd: str = os.getenv("COIN_USD", "0.01")

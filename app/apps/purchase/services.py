@@ -23,6 +23,7 @@ from utils.ipg import (
     PaymentStatus,
     create_payment,
     get_payment_ipg_url,
+    ipg_request_headers,
 )
 
 from .models import Purchase
@@ -139,7 +140,10 @@ async def verify_payment(
         payment_trials.uid,
     ])
 
-    response = await client.get(url=url)
+    response = await client.get(
+        url=url,
+        headers=ipg_request_headers(payment_trials.ipg),
+    )
     response.raise_for_status()
     payment = PaymentSchema(**response.json(), ipg=payment_trials.ipg)
     return payment.status
