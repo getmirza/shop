@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
+import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from fastapi_mongo_base.schemas import (
     BaseEntitySchema,
@@ -51,12 +52,21 @@ class IPGPaymentSchema(BaseModel):
     phone: str | None = None
     description: str  # | None = None
     callback_url: str
+    idempotency_key: str | None = None
 
     status: PaymentStatus = PaymentStatus.INIT
 
 
 def get_payment_ipg_url(ipg: str) -> str:
     return f"{Settings.core_url}/api/{ipg}/v1/payments"
+
+
+def get_payment_ipg_service_url(ipg: str) -> str:
+    internal_urls = {
+        "payping": Settings.payping_ipg_internal_url,
+        "zibal": Settings.zibal_ipg_internal_url,
+    }
+    return internal_urls.get(ipg.lower(), get_payment_ipg_url(ipg))
 
 
 def provider_payment_amount(ipg: str, amount: Decimal) -> Decimal:
@@ -71,33 +81,34 @@ def provider_payment_amount(ipg: str, amount: Decimal) -> Decimal:
     return amount / Decimal(10)
 
 
-def ipg_request_headers(ipg: str) -> dict[str, str] | None:
-    if ipg.lower() != "payping":
-        return None
-    if not Settings.payping_service_api_key:
-        raise BaseHTTPException(
-            503,
-            "payping_not_configured",
-            "PayPing service API key is not configured",
-        )
-    return {"X-API-Key": Settings.payping_service_api_key}
-
-
 async def create_payment(
     tenant_id: str, ipg: str, ipg_schema: IPGPaymentSchema
 ) -> PaymentSchema:
-    payment_ipg_url = get_payment_ipg_url(ipg)
-    headers = ipg_request_headers(ipg)
+    payment_ipg_url = get_payment_ipg_service_url(ipg)
     provider_payload = ipg_schema.model_copy(
         update={"amount": provider_payment_amount(ipg, ipg_schema.amount)}
     )
     async with AccountingClient(tenant_id) as client:
         await client.get_token("create:finance/ipg/payment")
-        response = await client.post(
-            url=payment_ipg_url,
-            json=provider_payload.model_dump(mode="json"),
-            headers=headers,
-        )
+        if ipg.lower() in {"payping", "zibal"}:
+            headers = None
+            if ipg.lower() == "payping" and provider_payload.idempotency_key:
+                headers = {"Idempotency-Key": provider_payload.idempotency_key}
+            async with httpx.AsyncClient(timeout=20) as ipg_client:
+                response = await ipg_client.post(
+                    url=payment_ipg_url,
+                    json=provider_payload.model_dump(
+                        mode="json", exclude={"idempotency_key"}
+                    ),
+                    headers=headers,
+                )
+        else:
+            response = await client.post(
+                url=payment_ipg_url,
+                json=provider_payload.model_dump(
+                    mode="json", exclude={"idempotency_key"}
+                ),
+            )
         response.raise_for_status()
 
     return PaymentSchema.model_validate(response.json() | {"ipg": ipg})

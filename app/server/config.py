@@ -30,8 +30,17 @@ class Settings(config.Settings):
         "CRYPTO_IPG_URL", "https://getmirza.ir/api/crypto/v1"
     )
     crypto_ipg_api_key: str = os.getenv("CRYPTO_IPG_API_KEY", "")
-    jibit_ipg_enabled: bool = os.getenv("JIBIT_IPG_ENABLED", "false").lower() in {"1", "true", "yes"}
-    payping_service_api_key: str = os.getenv("PAYPING_SERVICE_API_KEY", "")
+    jibit_ipg_enabled: bool = os.getenv("JIBIT_IPG_ENABLED", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    payping_ipg_internal_url: str = os.getenv(
+        "PAYPING_IPG_INTERNAL_URL", "http://payping:8000/api/payping/v1/payments"
+    )
+    zibal_ipg_internal_url: str = os.getenv(
+        "ZIBAL_IPG_INTERNAL_URL", "http://zibal:8000/api/zibal/v1/payments"
+    )
     crypto_default_network: str = os.getenv("CRYPTO_DEFAULT_NETWORK", "TRON")
     # Provisional list price: 1 coin = 1 US cent. FX conversion lives in crypto-ipg.
     coin_usd: str = os.getenv("COIN_USD", "0.01")

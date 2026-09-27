@@ -1,15 +1,19 @@
+import json
 from decimal import Decimal
 
+import httpx
 import pytest
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from fastapi_mongo_base.errors.status import ForbiddenError
+from usso import UserData
 
 import utils.ipg as ipg
+from apps.purchase.routes import require_ipg_payment_create_scope
 from apps.purchase.services import verify_payment
 from utils.ipg import (
     IPGPaymentSchema,
     PaymentSchema,
     PaymentStatus,
-    ipg_request_headers,
     provider_payment_amount,
 )
 
@@ -29,59 +33,92 @@ def test_other_ipgs_keep_rial_amount() -> None:
     assert provider_payment_amount("zibal", Decimal("12501")) == Decimal("12501")
 
 
-def test_payping_status_request_uses_service_key(
+def test_shop_payment_creation_requires_shop_key_scope() -> None:
+    require_ipg_payment_create_scope(
+        UserData(scopes=["create:finance/ipg/payment"])
+    )
+    with pytest.raises(ForbiddenError):
+        require_ipg_payment_create_scope(
+            UserData(scopes=["read:finance/ipg/payment"])
+        )
+
+
+def test_zibal_uses_private_service_for_creation_and_public_url_for_checkout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ipg.Settings, "payping_service_api_key", "service-secret")
-
-    assert ipg_request_headers("payping") == {"X-API-Key": "service-secret"}
-
-
-@pytest.mark.asyncio
-async def test_payping_status_lookup_passes_service_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ipg.Settings, "payping_service_api_key", "service-secret")
-
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, str]:
-            return {"uid": "payment-1", "status": "SUCCESS"}
-
-    class FakeClient:
-        async def get(
-            self,
-            *,
-            url: str,
-            headers: dict[str, str] | None = None,
-        ) -> FakeResponse:
-            assert url.endswith("/api/payping/v1/payments/payment-1")
-            assert headers == {"X-API-Key": "service-secret"}
-            return FakeResponse()
-
-    payment = PaymentSchema(
-        uid="payment-1",
-        ipg="payping",
-        status=PaymentStatus.PENDING,
+    monkeypatch.setattr(
+        ipg.Settings,
+        "core_url",
+        "https://getmirza.ir",
+    )
+    monkeypatch.setattr(
+        ipg.Settings,
+        "zibal_ipg_internal_url",
+        "http://zibal:8000/api/zibal/v1/payments",
     )
 
-    assert await verify_payment(FakeClient(), payment) is PaymentStatus.SUCCESS
+    assert ipg.get_payment_ipg_service_url("zibal") == (
+        "http://zibal:8000/api/zibal/v1/payments"
+    )
+    assert ipg.get_payment_ipg_url("zibal") == (
+        "https://getmirza.ir/api/zibal/v1/payments"
+    )
 
 
 @pytest.mark.asyncio
-async def test_payping_request_converts_amount_and_sends_service_key(
+async def test_payping_status_lookup_uses_private_service_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    requests: list[dict[str, object]] = []
+    requests: list[httpx.Request] = []
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"uid": "payment-1", "status": "SUCCESS"})
 
-        def json(self) -> dict[str, str]:
-            return {"uid": "payment-1", "status": "PENDING"}
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ipg.Settings,
+        "payping_ipg_internal_url",
+        "http://payping:8000/api/payping/v1/payments",
+    )
+    monkeypatch.setattr(
+        ipg.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(
+            transport=httpx.MockTransport(provider_response), **kwargs
+        ),
+    )
+    payment = PaymentSchema(
+        uid="payment-1", ipg="payping", status=PaymentStatus.PENDING
+    )
+
+    assert await verify_payment(object(), payment) is PaymentStatus.SUCCESS
+    assert requests[0].url == "http://payping:8000/api/payping/v1/payments/payment-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "internal_url", "expected_amount"),
+    [
+        (
+            "payping",
+            "http://payping:8000/api/payping/v1/payments",
+            "1250",
+        ),
+        (
+            "zibal",
+            "http://zibal:8000/api/zibal/v1/payments",
+            "12500",
+        ),
+    ],
+)
+async def test_shop_creates_payping_and_zibal_payments_on_private_services(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    internal_url: str,
+    expected_amount: str,
+) -> None:
+    requests: list[httpx.Request] = []
 
     class FakeAccountingClient:
         def __init__(self, tenant_id: str) -> None:
@@ -96,51 +133,43 @@ async def test_payping_request_converts_amount_and_sends_service_key(
         async def get_token(self, scope: str) -> None:
             assert scope == "create:finance/ipg/payment"
 
-        async def post(
-            self,
-            *,
-            url: str,
-            json: dict[str, object],
-            headers: dict[str, str] | None = None,
-        ) -> FakeResponse:
-            requests.append({"url": url, "json": json, "headers": headers})
-            return FakeResponse()
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json={"uid": "payment-1", "status": "PENDING"})
 
-    monkeypatch.setattr(ipg.Settings, "payping_service_api_key", "service-secret")
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ipg.Settings,
+        f"{provider}_ipg_internal_url",
+        internal_url,
+    )
+    monkeypatch.setattr(
+        ipg.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(
+            transport=httpx.MockTransport(provider_response), **kwargs
+        ),
+    )
     monkeypatch.setattr(ipg, "AccountingClient", FakeAccountingClient)
+
     payment = await ipg.create_payment(
         "tenant-1",
-        "payping",
+        provider,
         IPGPaymentSchema(
             wallet_id="wallet-1",
             amount=Decimal("12500"),
             description="top up",
             callback_url="https://shop.example/callback",
+            idempotency_key="purchase-1:1",
         ),
     )
 
     assert payment.uid == "payment-1"
-    assert requests[0]["url"].endswith("/api/payping/v1/payments")
-    assert requests[0]["json"]["amount"] == "1250"
-    assert requests[0]["headers"] == {"X-API-Key": "service-secret"}
-
-
-@pytest.mark.asyncio
-async def test_payping_shop_call_fails_closed_without_service_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ipg.Settings, "payping_service_api_key", "")
-
-    with pytest.raises(BaseHTTPException) as error:
-        await ipg.create_payment(
-            "tenant-1",
-            "payping",
-            IPGPaymentSchema(
-                wallet_id="wallet-1",
-                amount=Decimal("12500"),
-                description="top up",
-                callback_url="https://shop.example/callback",
-            ),
-        )
-
-    assert error.value.status_code == 503
+    assert requests[0].url == internal_url
+    payload = json.loads(requests[0].content)
+    assert payload["amount"] == expected_amount
+    assert "idempotency_key" not in payload
+    if provider == "payping":
+        assert requests[0].headers["Idempotency-Key"] == "purchase-1:1"
+    else:
+        assert "Idempotency-Key" not in requests[0].headers

@@ -2,6 +2,7 @@ import asyncio
 import logging
 from decimal import Decimal
 
+import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from ufaas.proposal import ProposalSchema
 from ufaas.services import AccountingClient
@@ -22,8 +23,8 @@ from utils.ipg import (
     PaymentSchema,
     PaymentStatus,
     create_payment,
+    get_payment_ipg_service_url,
     get_payment_ipg_url,
-    ipg_request_headers,
 )
 
 from .models import Purchase
@@ -99,6 +100,7 @@ async def start_purchase(
         description=purchase.description,
         callback_url=callback_url,
         phone=phone,
+        idempotency_key=f"{purchase.uid}:{len(purchase.tries) + 1}",
     )
     logging.info("IPGPaymentSchema: %s", ipg_schema)
 
@@ -140,10 +142,15 @@ async def verify_payment(
         payment_trials.uid,
     ])
 
-    response = await client.get(
-        url=url,
-        headers=ipg_request_headers(payment_trials.ipg),
-    )
+    if payment_trials.ipg.lower() in {"payping", "zibal"}:
+        service_url = "/".join([
+            get_payment_ipg_service_url(payment_trials.ipg),
+            payment_trials.uid,
+        ])
+        async with httpx.AsyncClient(timeout=20) as ipg_client:
+            response = await ipg_client.get(url=service_url)
+    else:
+        response = await client.get(url=url)
     response.raise_for_status()
     payment = PaymentSchema(**response.json(), ipg=payment_trials.ipg)
     return payment.status

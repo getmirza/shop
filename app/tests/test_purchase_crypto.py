@@ -96,6 +96,39 @@ async def test_start_purchase_rejects_unknown_crypto_network() -> None:
     assert exc.value.error_code == "unsupported_crypto_network"
 
 
+@pytest.mark.parametrize("ipg", ["payping", "zibal"])
+@pytest.mark.asyncio
+async def test_start_purchase_returns_public_provider_checkout_url(
+    ipg: str,
+) -> None:
+    purchase = _open_purchase(available_ipgs=[ipg])
+    payment = PaymentSchema(
+        uid="provider-payment-1",
+        ipg=ipg,
+        status=PaymentStatus.PENDING,
+    )
+
+    with (
+        patch(
+            "apps.purchase.services.create_payment",
+            AsyncMock(return_value=payment),
+        ) as create_provider_payment,
+        patch.object(Purchase, "save", _fake_save),
+    ):
+        result = await start_purchase(
+            purchase,
+            tenant_id="tenant-1",
+            ipg=ipg,
+        )
+
+    create_provider_payment.assert_awaited_once()
+    request_schema = create_provider_payment.await_args.args[2]
+    assert request_schema.idempotency_key == "purchase-1:1"
+    assert result["url"] == (
+        f"https://getmirza.ir/api/{ipg}/v1/payments/provider-payment-1/start"
+    )
+
+
 @pytest.mark.asyncio
 async def test_verify_payment_refetches_crypto_status() -> None:
     trial = PaymentSchema(

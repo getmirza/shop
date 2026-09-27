@@ -4,9 +4,10 @@ from decimal import Decimal
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from fastapi_mongo_base.errors.status import ForbiddenError
 from fastapi_mongo_base.utils import usso_routes
 from ufaas.services import AccountingClient
-from usso import UserData
+from usso import UserData, authorization
 
 from apps.tenant.models import Tenant
 from server.config import Settings
@@ -31,6 +32,17 @@ from .services import (
     start_purchase,
     verify_purchase,
 )
+
+
+def require_ipg_payment_create_scope(user: UserData) -> None:
+    if not authorization.check_access(
+        user_scopes=user.scopes or [],
+        resource_path="finance/ipg/payment",
+        action="create",
+    ):
+        raise ForbiddenError(
+            detail="User is not authorized to create finance/ipg/payment"
+        )
 
 
 class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
@@ -162,7 +174,8 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         amount: Decimal | None = None,
         network: str | None = None,
     ) -> RedirectUrlSchema:
-        user = self.get_user_or_none(request)
+        user = await self.get_user(request)
+        require_ipg_payment_create_scope(user)
         item = await self.model.get_by_uid(uid)
 
         if ipg is None:
