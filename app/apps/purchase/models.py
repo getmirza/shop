@@ -22,9 +22,8 @@ class Purchase(PurchaseSchema, TenantUserEntity):
         self.verified_at = datetime.now(timezone.tz)
         return await self.save()
 
-    async def fail(self, failure_reason: str | None = None) -> Self:
+    async def fail(self) -> Self:
         self.status = PurchaseStatus.FAILED
-        self.failure_reason = failure_reason
         return await self.save()
 
     async def success_purchase(self, uid: str, *, save: bool = True) -> Self:

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -57,6 +58,24 @@ async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchas
     del args, kwargs
     await asyncio.sleep(0)
     return self
+
+
+@pytest.mark.asyncio
+async def test_start_purchase_marks_overdue_purchase_failed() -> None:
+    purchase = _open_purchase(
+        created_at=datetime.now(UTC) - timedelta(hours=2),
+    )
+
+    with patch.object(Purchase, "save", _fake_save):
+        result = await start_purchase(
+            purchase,
+            tenant_id="tenant-1",
+            ipg="payping",
+        )
+
+    assert result["status"] is False
+    assert result["error"] == "purchase_overdue"
+    assert purchase.status == PaymentStatus.FAILED
 
 
 @pytest.mark.asyncio

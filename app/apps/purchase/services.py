@@ -55,7 +55,7 @@ async def start_purchase(
 ) -> dict:
     del kwargs
     if purchase.is_overdue():
-        await purchase.fail("Purchase is overdue")
+        await purchase.fail()
         return {
             "status": False,
             "message": "Purchase is overdue",
