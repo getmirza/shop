@@ -229,6 +229,61 @@ async def test_purchase_start_calls_ipg_service_and_returns_public_checkout_link
 
 
 @pytest.mark.asyncio
+async def test_retrieve_purchase_requests_wallet_read_scope_before_listing_wallets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    purchase = _open_purchase()
+    router = PurchaseRouter()
+    calls: list[object] = []
+    workspace_id = "workspace-1"
+    accounting_client = MagicMock()
+    accounting_client.__aenter__ = AsyncMock(return_value=accounting_client)
+    accounting_client.__aexit__ = AsyncMock(return_value=None)
+    accounting_client.get_token = AsyncMock(
+        side_effect=lambda scope: calls.append(("token", scope))
+    )
+
+    monkeypatch.setattr(
+        router,
+        "get_user",
+        AsyncMock(
+            return_value=UserData(
+                user_id="user-1",
+                tenant_id="tenant-1",
+                workspace_id=workspace_id,
+                scopes=[],
+            )
+        ),
+    )
+    monkeypatch.setattr(Purchase, "get_item", AsyncMock(return_value=purchase))
+    monkeypatch.setattr(
+        "apps.purchase.routes.AccountingClient",
+        lambda tenant_id: accounting_client,
+    )
+
+    def list_wallets(
+        client: object,
+        *,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[object]:
+        calls.append(("wallets", client is accounting_client, workspace_id, user_id))
+        return []
+
+    monkeypatch.setattr(
+        "apps.purchase.routes.get_wallets", AsyncMock(side_effect=list_wallets)
+    )
+
+    result = await router.retrieve_item(request=object(), uid=purchase.uid)
+
+    assert calls == [
+        ("token", "read:finance/accounting/wallet"),
+        ("wallets", True, workspace_id, "user-1"),
+    ], "checkout must attach the Accounting read token before listing wallets"
+    assert result.uid == purchase.uid
+
+
+@pytest.mark.asyncio
 async def test_verify_payment_refetches_crypto_status() -> None:
     trial = PaymentSchema(
         uid="pay_1",

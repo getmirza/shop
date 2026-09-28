@@ -102,6 +102,7 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = await refresh_crypto_tries(item)
         if user.user_id:
             async with AccountingClient(user.tenant_id) as client:
+                await client.get_token("read:finance/accounting/wallet")
                 wallets = await get_wallets(
                     client,
                     workspace_id=getattr(user, "workspace_id", None),
