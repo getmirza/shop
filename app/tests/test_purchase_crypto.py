@@ -1,12 +1,17 @@
 import asyncio
+import json
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from usso import UserData
 
+import utils.ipg as ipg_client
 from apps.purchase.crypto import CRYPTO_IPG_NAME
 from apps.purchase.models import Purchase
+from apps.purchase.routes import PurchaseRouter
 from apps.purchase.services import (
     create_proposal,
     start_purchase,
@@ -34,9 +39,7 @@ def _open_purchase(**kwargs: object) -> Purchase:
     return Purchase.model_construct(**data)
 
 
-async def _fake_save(
-    self: Purchase, *args: object, **kwargs: object
-) -> Purchase:
+async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchase:
     del args, kwargs
     await asyncio.sleep(0)
     return self
@@ -127,6 +130,102 @@ async def test_start_purchase_returns_public_provider_checkout_url(
     assert result["url"] == (
         f"https://getmirza.ir/api/{ipg}/v1/payments/provider-payment-1/start"
     )
+
+
+@pytest.mark.parametrize(
+    ("provider", "internal_url", "provider_amount"),
+    [
+        ("payping", "http://payping:8000/api/payping/v1/payments", 100_000),
+        ("zibal", "http://zibal:8000/api/zibal/v1/payments", 1_000_000),
+    ],
+)
+@pytest.mark.asyncio
+async def test_purchase_start_calls_ipg_service_and_returns_public_checkout_link(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    internal_url: str,
+    provider_amount: int,
+) -> None:
+    purchase = _open_purchase(available_ipgs=[provider])
+    requests: list[httpx.Request] = []
+    token_scopes: list[str] = []
+
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            201,
+            json={
+                "uid": f"{provider}-payment-1",
+                "status": "PENDING",
+                "amount": provider_amount,
+                "payment_url": f"https://{provider}.example/checkout/1",
+            },
+        )
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ipg_client.Settings,
+        "core_url",
+        "https://getmirza.ir",
+    )
+    monkeypatch.setattr(
+        ipg_client.Settings,
+        f"{provider}_ipg_internal_url",
+        internal_url,
+    )
+    monkeypatch.setattr(
+        ipg_client.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(
+            transport=httpx.MockTransport(provider_response), **kwargs
+        ),
+    )
+
+    class FakeAccountingClient:
+        def __init__(self, tenant_id: str) -> None:
+            assert tenant_id == "tenant-1"
+
+        async def __aenter__(self) -> "FakeAccountingClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get_token(self, scope: str) -> None:
+            token_scopes.append(scope)
+
+    monkeypatch.setattr(ipg_client, "AccountingClient", FakeAccountingClient)
+
+    router = PurchaseRouter()
+
+    monkeypatch.setattr(
+        router,
+        "get_user",
+        AsyncMock(
+            return_value=UserData(
+                user_id="user-1",
+                tenant_id="tenant-1",
+                scopes=["create:finance/ipg/payment"],
+            )
+        ),
+    )
+    monkeypatch.setattr(Purchase, "get_by_uid", AsyncMock(return_value=purchase))
+
+    with patch.object(Purchase, "save", _fake_save):
+        result = await router.start_purchase_url(
+            request=object(),
+            uid=purchase.uid,
+            ipg=provider,
+        )
+
+    assert token_scopes == ["create:finance/ipg/payment"]
+    assert requests[0].url == internal_url
+    assert requests[0].headers["Idempotency-Key"] == "purchase-1:1"
+    assert json.loads(requests[0].content)["amount"] == provider_amount
+    assert result.redirect_url == (
+        f"https://getmirza.ir/api/{provider}/v1/payments/{provider}-payment-1/start"
+    )
+    assert purchase.status is PaymentStatus.PENDING
 
 
 @pytest.mark.asyncio

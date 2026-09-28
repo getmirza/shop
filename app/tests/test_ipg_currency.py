@@ -34,13 +34,9 @@ def test_other_ipgs_keep_rial_amount() -> None:
 
 
 def test_shop_payment_creation_requires_shop_key_scope() -> None:
-    require_ipg_payment_create_scope(
-        UserData(scopes=["create:finance/ipg/payment"])
-    )
+    require_ipg_payment_create_scope(UserData(scopes=["create:finance/ipg/payment"]))
     with pytest.raises(ForbiddenError):
-        require_ipg_payment_create_scope(
-            UserData(scopes=["read:finance/ipg/payment"])
-        )
+        require_ipg_payment_create_scope(UserData(scopes=["read:finance/ipg/payment"]))
 
 
 def test_zibal_uses_private_service_for_creation_and_public_url_for_checkout(
@@ -66,8 +62,15 @@ def test_zibal_uses_private_service_for_creation_and_public_url_for_checkout(
 
 
 @pytest.mark.asyncio
-async def test_payping_status_lookup_uses_private_service_url(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("provider", "internal_url"),
+    [
+        ("payping", "http://payping:8000/api/payping/v1/payments"),
+        ("zibal", "http://zibal:8000/api/zibal/v1/payments"),
+    ],
+)
+async def test_ipg_status_lookup_uses_private_service_url(
+    monkeypatch: pytest.MonkeyPatch, provider: str, internal_url: str
 ) -> None:
     requests: list[httpx.Request] = []
 
@@ -76,11 +79,7 @@ async def test_payping_status_lookup_uses_private_service_url(
         return httpx.Response(200, json={"uid": "payment-1", "status": "SUCCESS"})
 
     real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        ipg.Settings,
-        "payping_ipg_internal_url",
-        "http://payping:8000/api/payping/v1/payments",
-    )
+    monkeypatch.setattr(ipg.Settings, f"{provider}_ipg_internal_url", internal_url)
     monkeypatch.setattr(
         ipg.httpx,
         "AsyncClient",
@@ -88,12 +87,10 @@ async def test_payping_status_lookup_uses_private_service_url(
             transport=httpx.MockTransport(provider_response), **kwargs
         ),
     )
-    payment = PaymentSchema(
-        uid="payment-1", ipg="payping", status=PaymentStatus.PENDING
-    )
+    payment = PaymentSchema(uid="payment-1", ipg=provider, status=PaymentStatus.PENDING)
 
     assert await verify_payment(object(), payment) is PaymentStatus.SUCCESS
-    assert requests[0].url == "http://payping:8000/api/payping/v1/payments/payment-1"
+    assert requests[0].url == f"{internal_url}/payment-1"
 
 
 @pytest.mark.asyncio
@@ -103,12 +100,12 @@ async def test_payping_status_lookup_uses_private_service_url(
         (
             "payping",
             "http://payping:8000/api/payping/v1/payments",
-            "1250",
+            1250,
         ),
         (
             "zibal",
             "http://zibal:8000/api/zibal/v1/payments",
-            "12500",
+            12500,
         ),
     ],
 )
@@ -116,7 +113,7 @@ async def test_shop_creates_payping_and_zibal_payments_on_private_services(
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     internal_url: str,
-    expected_amount: str,
+    expected_amount: int,
 ) -> None:
     requests: list[httpx.Request] = []
 
@@ -168,8 +165,23 @@ async def test_shop_creates_payping_and_zibal_payments_on_private_services(
     assert requests[0].url == internal_url
     payload = json.loads(requests[0].content)
     assert payload["amount"] == expected_amount
+    assert type(payload["amount"]) is int
     assert "idempotency_key" not in payload
-    if provider == "payping":
-        assert requests[0].headers["Idempotency-Key"] == "purchase-1:1"
-    else:
-        assert "Idempotency-Key" not in requests[0].headers
+    assert requests[0].headers["Idempotency-Key"] == "purchase-1:1"
+
+
+@pytest.mark.asyncio
+async def test_shop_rejects_amounts_that_are_fractional_in_provider_currency() -> None:
+    with pytest.raises(BaseHTTPException) as error:
+        await ipg.create_payment(
+            "tenant-1",
+            "payping",
+            IPGPaymentSchema(
+                wallet_id="wallet-1",
+                amount=Decimal("1005"),
+                description="top up",
+                callback_url="https://shop.example/callback",
+            ),
+        )
+
+    assert error.value.status_code == 400

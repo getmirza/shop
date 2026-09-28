@@ -85,29 +85,33 @@ async def create_payment(
     tenant_id: str, ipg: str, ipg_schema: IPGPaymentSchema
 ) -> PaymentSchema:
     payment_ipg_url = get_payment_ipg_service_url(ipg)
-    provider_payload = ipg_schema.model_copy(
-        update={"amount": provider_payment_amount(ipg, ipg_schema.amount)}
-    )
+    provider_amount = provider_payment_amount(ipg, ipg_schema.amount)
+    if provider_amount != provider_amount.to_integral_value():
+        raise BaseHTTPException(
+            400,
+            "invalid_ipg_amount",
+            "IPG amounts must be whole units in the provider currency",
+        )
+    provider_payload = ipg_schema.model_dump(mode="json", exclude={"idempotency_key"})
+    provider_payload["amount"] = int(provider_amount)
     async with AccountingClient(tenant_id) as client:
         await client.get_token("create:finance/ipg/payment")
         if ipg.lower() in {"payping", "zibal"}:
-            headers = None
-            if ipg.lower() == "payping" and provider_payload.idempotency_key:
-                headers = {"Idempotency-Key": provider_payload.idempotency_key}
+            headers = (
+                {"Idempotency-Key": ipg_schema.idempotency_key}
+                if ipg_schema.idempotency_key
+                else None
+            )
             async with httpx.AsyncClient(timeout=20) as ipg_client:
                 response = await ipg_client.post(
                     url=payment_ipg_url,
-                    json=provider_payload.model_dump(
-                        mode="json", exclude={"idempotency_key"}
-                    ),
+                    json=provider_payload,
                     headers=headers,
                 )
         else:
             response = await client.post(
                 url=payment_ipg_url,
-                json=provider_payload.model_dump(
-                    mode="json", exclude={"idempotency_key"}
-                ),
+                json=provider_payload,
             )
         response.raise_for_status()
 
