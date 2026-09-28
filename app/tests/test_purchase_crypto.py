@@ -18,7 +18,9 @@ from apps.purchase.services import (
     verify_payment,
     verify_purchase,
 )
+from server.config import Settings
 from utils.ipg import PaymentSchema, PaymentStatus
+from utils.wallets import _wallets_url
 
 
 def _open_purchase(**kwargs: object) -> Purchase:
@@ -37,6 +39,18 @@ def _open_purchase(**kwargs: object) -> Purchase:
     }
     data.update(kwargs)
     return Purchase.model_construct(**data)
+
+
+def test_wallets_url_does_not_duplicate_accounting_api_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        Settings,
+        "accounting_service_url",
+        "https://getmirza.ir/api/accounting/v1",
+    )
+
+    assert _wallets_url() == "https://getmirza.ir/api/accounting/v1/wallets"
 
 
 async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchase:

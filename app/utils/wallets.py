@@ -5,7 +5,7 @@ from server.config import Settings
 
 
 def _wallets_url() -> str:
-    return f"{Settings.accounting_service_url.rstrip('/')}/api/accounting/v1/wallets"
+    return f"{Settings.accounting_service_url.rstrip('/')}/wallets"
 
 
 async def get_wallets(
