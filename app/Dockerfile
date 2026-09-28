@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS fast-uv
+FROM astral/uv:python3.13-bookworm-slim AS fast-uv
 
 WORKDIR /app
 
