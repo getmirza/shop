@@ -108,11 +108,32 @@ async def create_payment(
                     json=provider_payload,
                     headers=headers,
                 )
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    if ipg.lower() == "payping":
+                        try:
+                            body = error.response.json()
+                        except ValueError:
+                            body = {}
+                        detail = body.get("detail") if isinstance(body, dict) else None
+                        if isinstance(detail, dict):
+                            code = detail.get("code")
+                            message = detail.get("message")
+                            if isinstance(code, str) and isinstance(message, str):
+                                raise BaseHTTPException(
+                                    error.response.status_code, code, message
+                                ) from error
+                    raise BaseHTTPException(
+                        502,
+                        "ipg_payment_creation_failed",
+                        "The payment provider could not start this payment.",
+                    ) from error
         else:
             response = await client.post(
                 url=payment_ipg_url,
                 json=provider_payload,
             )
-        response.raise_for_status()
+            response.raise_for_status()
 
     return PaymentSchema.model_validate(response.json() | {"ipg": ipg})

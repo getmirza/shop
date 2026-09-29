@@ -171,6 +171,67 @@ async def test_shop_creates_payping_and_zibal_payments_on_private_services(
 
 
 @pytest.mark.asyncio
+async def test_shop_surfaces_payping_merchant_activation_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAccountingClient:
+        def __init__(self, tenant_id: str) -> None:
+            assert tenant_id == "tenant-1"
+
+        async def __aenter__(self) -> "FakeAccountingClient":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def get_token(self, scope: str) -> None:
+            assert scope == "create:finance/ipg/payment"
+
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "payping_gateway_not_active",
+                    "message": "درگاه پی‌پینگ برای پذیرنده فعال نیست.",
+                }
+            },
+        )
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ipg.Settings,
+        "payping_ipg_internal_url",
+        "http://payping:8000/api/payping/v1/payments",
+    )
+    monkeypatch.setattr(
+        ipg.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(
+            transport=httpx.MockTransport(provider_response), **kwargs
+        ),
+    )
+    monkeypatch.setattr(ipg, "AccountingClient", FakeAccountingClient)
+
+    with pytest.raises(BaseHTTPException) as error:
+        await ipg.create_payment(
+            "tenant-1",
+            "payping",
+            IPGPaymentSchema(
+                wallet_id="wallet-1",
+                amount=Decimal("50000"),
+                description="100 test coins",
+                callback_url="https://shop.example/callback",
+                idempotency_key="purchase-1:1",
+            ),
+        )
+
+    assert error.value.status_code == 503
+    assert error.value.error_code == "payping_gateway_not_active"
+
+
+@pytest.mark.asyncio
 async def test_shop_rejects_amounts_that_are_fractional_in_provider_currency() -> None:
     with pytest.raises(BaseHTTPException) as error:
         await ipg.create_payment(
