@@ -45,7 +45,14 @@ async def list_public_products(
     settings = ShopSettings()
     public_tenant = tenant_id or settings.shop_public_tenant
 
-    query = {"status": "active", "is_deleted": False}
+    query = {
+        "status": "active",
+        "is_deleted": False,
+        "meta_data.catalog": True,
+        "meta_data.hidden": {"$ne": True},
+        "meta_data.test": {"$ne": True},
+        "meta_data.test_pack": {"$ne": True},
+    }
     if public_tenant:
         query["tenant_id"] = public_tenant
     if item_type is not None:

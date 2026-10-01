@@ -71,7 +71,7 @@ async def test_products_get_user_rejects_missing_auth_without_error_log(
 async def test_public_products_keep_catalogs_scoped_by_tenant_and_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen_queries: list[dict[str, str]] = []
+    seen_queries: list[dict[str, str | bool | dict[str, bool]]] = []
     product = SimpleNamespace(
         uid="coin-pack",
         name="۱۰۰ سکه",
@@ -85,7 +85,9 @@ async def test_public_products_keep_catalogs_scoped_by_tenant_and_type(
         meta_data={"catalog": True},
     )
 
-    def fake_find(query: dict[str, str]) -> _ProductQuery:
+    def fake_find(
+        query: dict[str, str | bool | dict[str, bool]],
+    ) -> _ProductQuery:
         seen_queries.append(query)
         return _ProductQuery([product])
 
@@ -102,18 +104,28 @@ async def test_public_products_keep_catalogs_scoped_by_tenant_and_type(
     )
 
     assert result["items"][0].item_type == ItemType.saas_package
-    assert result["items"][0].bundles == [{"asset": "coin", "quota": 100}]
+    assert [
+        (bundle.asset, bundle.quota) for bundle in result["items"][0].bundles
+    ] == [("coin", Decimal("100"))]
     assert seen_queries == [
         {
             "status": "active",
             "is_deleted": False,
             "tenant_id": "saas-tenant",
             "item_type": "saas_package",
+            "meta_data.catalog": True,
+            "meta_data.hidden": {"$ne": True},
+            "meta_data.test": {"$ne": True},
+            "meta_data.test_pack": {"$ne": True},
         },
         {
             "status": "active",
             "is_deleted": False,
             "tenant_id": "saas-tenant",
             "item_type": "saas_package",
+            "meta_data.catalog": True,
+            "meta_data.hidden": {"$ne": True},
+            "meta_data.test": {"$ne": True},
+            "meta_data.test_pack": {"$ne": True},
         },
     ]
