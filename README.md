@@ -65,6 +65,19 @@ faas.pay_as_you_go(user_id='user456', service_used='data', amount_used=10)
 ## Support
 For support, please contact our helpdesk at support@ufaas.io or visit our documentation at ufaas.io/docs.
 
+## Mirza coin catalog pricing
+
+The Shop service refreshes the public coin catalog from the USD/Toman API at noon
+Asia/Tehran and once shortly after startup. Configure `SHOP_CATALOG_TENANT` to the
+coin-package tenant; do not use `SHOP_PUBLIC_TENANT`, which can point to the general
+product catalog. Rates are rounded to two significant digits. Prices change only
+when the rounded rate moves by more than 5% from the last applied rate, and each
+package's existing relative price is preserved.
+
+To publish or repair the fixed-price 10-coin payment test package, run
+`python -m scripts.seed_payment_test_pack` inside the Shop container. It creates or
+updates the public package at 50,000 IRR (5,000 Toman); the FX job skips it.
+
 ## Contributing
 We welcome contributions from the community. If you wish to contribute to the SDK, please review our contribution guidelines and open a pull request.
 

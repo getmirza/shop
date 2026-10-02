@@ -1,10 +1,11 @@
 [project]
 name = "basket"
-version = "0.1.19"
+version = "0.1.20"
 description = "Basket application for managing user baskets"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "apscheduler>=3.11.0",
     "beanie>=2.0.0",
     "fastapi-mongo-base[sentry]>=1.0.42",
     "httpx>=0.28.1",
