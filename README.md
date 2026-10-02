@@ -78,6 +78,9 @@ To publish or repair the fixed-price 10-coin payment test package, run
 `python -m scripts.seed_payment_test_pack` inside the Shop container. It creates or
 updates the public package at 50,000 IRR (5,000 Toman); the FX job skips it.
 
+`ACCOUNTING_SERVICE_URL` must be the service origin (for example,
+`https://getmirza.ir`). UFaaS adds `/api/accounting/v1` to its client base URL.
+
 ## Contributing
 We welcome contributions from the community. If you wish to contribute to the SDK, please review our contribution guidelines and open a pull request.
 

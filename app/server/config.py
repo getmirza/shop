@@ -18,7 +18,7 @@ class Settings(config.Settings):
     base_path: str = "/api/shop/v1"
     core_url: str = os.getenv("CORE_URL", "https://getmirza.ir")
     accounting_service_url: str = os.getenv(
-        "ACCOUNTING_SERVICE_URL", default="https://getmirza.ir/api/accounting/v1"
+        "ACCOUNTING_SERVICE_URL", default="https://getmirza.ir"
     )
     usso_webhook_secret: str = os.getenv("USSO_WEBHOOK_SECRET", "")
 

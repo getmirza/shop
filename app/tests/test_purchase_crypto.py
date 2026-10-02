@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from ufaas.services import AccountingClient
 from usso import UserData
 
 import utils.ipg as ipg_client
@@ -48,10 +49,21 @@ def test_wallets_url_does_not_duplicate_accounting_api_prefix(
     monkeypatch.setattr(
         Settings,
         "accounting_service_url",
-        "https://getmirza.ir/api/accounting/v1",
+        "https://getmirza.ir",
     )
 
     assert _wallets_url() == "https://getmirza.ir/api/accounting/v1/wallets"
+
+
+def test_accounting_client_appends_api_prefix_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ACCOUNTING_SERVICE_URL", "https://getmirza.ir")
+    client = AccountingClient(
+        "tenant-1", agent_id="test-agent", agent_private_key="test-key"
+    )
+
+    assert str(client.base_url).rstrip("/") == "https://getmirza.ir/api/accounting/v1"
 
 
 async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchase:
