@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from ufaas.services import AccountingClient
 from usso import UserData
 
 import utils.ipg as ipg_client
@@ -19,9 +20,8 @@ from apps.purchase.services import (
     verify_payment,
     verify_purchase,
 )
-from server.config import Settings
 from utils.ipg import PaymentSchema, PaymentStatus
-from utils.wallets import _wallets_url
+from utils.wallets import get_wallets
 
 
 def _open_purchase(**kwargs: object) -> Purchase:
@@ -42,16 +42,31 @@ def _open_purchase(**kwargs: object) -> Purchase:
     return Purchase.model_construct(**data)
 
 
-def test_wallets_url_does_not_duplicate_accounting_api_prefix(
+@pytest.mark.asyncio
+async def test_get_wallets_requests_accounting_api_path_without_redirect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        Settings,
-        "accounting_service_url",
-        "https://getmirza.ir/api/accounting/v1",
-    )
+    monkeypatch.setenv("ACCOUNTING_SERVICE_URL", "https://getmirza.ir")
+    seen: list[httpx.Request] = []
 
-    assert _wallets_url() == "https://getmirza.ir/api/accounting/v1/wallets"
+    async def fake_send(request: httpx.Request, **kwargs: object) -> httpx.Response:
+        del kwargs
+        await asyncio.sleep(0)
+        seen.append(request)
+        return httpx.Response(200, json={"items": []}, request=request)
+
+    async with AccountingClient(
+        "tenant-1", agent_id="agent", agent_private_key="key"
+    ) as client:
+        monkeypatch.setattr(client, "send", fake_send)
+        wallets = await get_wallets(client, workspace_id="workspace-1")
+
+    assert wallets == []
+    assert len(seen) == 1
+    assert (
+        str(seen[0].url)
+        == "https://getmirza.ir/api/accounting/v1/wallets?workspace_id=workspace-1"
+    )
 
 
 async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchase:

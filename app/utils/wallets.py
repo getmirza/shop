@@ -1,11 +1,9 @@
 from ufaas.services import AccountingClient
 from ufaas.wallet import WalletDetailSchema
 
-from server.config import Settings
-
-
-def _wallets_url() -> str:
-    return f"{Settings.accounting_service_url.rstrip('/')}/wallets"
+# Relative on purpose: AccountingClient already prefixes its base_url
+# (<ACCOUNTING_SERVICE_URL>/api/accounting/v1); an absolute URL would bypass it.
+WALLETS_PATH = "/wallets"
 
 
 async def get_wallets(
@@ -21,7 +19,7 @@ async def get_wallets(
     elif user_id:
         # Legacy callers; accounting now owns by workspace_id.
         params["workspace_id"] = user_id
-    response = await client.get(url=_wallets_url(), params=params)
+    response = await client.get(url=WALLETS_PATH, params=params)
     response.raise_for_status()
     wallets: dict[str, object] = response.json()
     return [
@@ -45,7 +43,7 @@ async def get_or_create_user_wallet(
         return wallets[0]
 
     response = await client.post(
-        url=_wallets_url(),
+        url=WALLETS_PATH,
         json={
             "workspace_id": owner_workspace_id,
             "is_default": True,
