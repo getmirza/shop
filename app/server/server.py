@@ -26,3 +26,37 @@ for router in [
 
 app.include_router(product_public_router, prefix=config.Settings.base_path)
 app.include_router(server_router, prefix=config.Settings.base_path)
+
+_openapi_schema = app.openapi()
+_security_schemes = _openapi_schema.setdefault("components", {}).setdefault(
+    "securitySchemes", {}
+)
+_security_schemes.update(
+    {
+        "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-api-key"},
+        "BearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+        "USSOWebhookSecret": {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-Webhook-Secret",
+        },
+    }
+)
+_openapi_schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []}]
+for _path in (
+    "/api/shop/v1/health",
+    "/api/shop/v1/ready",
+    "/api/shop/v1/products/public",
+    "/api/shop/v1/purchases/{uid}/verify",
+    "/api/shop/v1/purchases/{uid}/crypto-callback",
+):
+    for _method in _openapi_schema["paths"].get(_path, {}):
+        if _method in {"get", "post", "put", "patch", "delete"}:
+            _openapi_schema["paths"][_path][_method]["security"] = []
+
+_referral_webhook = _openapi_schema["paths"].get(
+    "/api/shop/v1/rewards/webhooks/usso-refer", {}
+).get("post")
+if _referral_webhook is not None:
+    _referral_webhook["security"] = [{"USSOWebhookSecret": []}]
+app.openapi_schema = _openapi_schema
