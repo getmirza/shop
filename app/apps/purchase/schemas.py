@@ -107,6 +107,9 @@ class PurchaseSchema(PurchaseCreateSchema, TenantUserEntitySchema):
 
 class PurchaseRetrieveSchema(PurchaseSchema):
     ipgs: list[str] | None = None
+    # Where the buyer started from (bot chat or dashboard), so a finished
+    # payment can send them back there.
+    return_url: str | None = None
     wallets: list[WalletSchema] | WalletSchema | None = None
 
 

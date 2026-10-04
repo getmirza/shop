@@ -12,9 +12,10 @@ from usso import UserData, authorization
 from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.currency import Currency
+from utils.phone import gateway_mobile
 from utils.schemas import CryptoPaymentView, RedirectUrlSchema
 from utils.texttools import add_query_params
-from utils.usso import get_usso
+from utils.usso import fetch_user_phone, get_usso
 from utils.wallets import get_wallets
 
 from .crypto import is_crypto_ipg, merge_available_ipgs
@@ -43,6 +44,20 @@ def require_ipg_payment_create_scope(user: UserData) -> None:
         raise ForbiddenError(
             detail="User is not authorized to create finance/ipg/payment"
         )
+
+
+async def basket_return_url(purchase: Purchase) -> str | None:
+    """The callback the buyer's basket was created with, if there is one."""
+    if not purchase.basket_id:
+        return None
+    from apps.basket.models import Basket
+
+    basket = await Basket.get_item(
+        uid=purchase.basket_id,
+        tenant_id=purchase.tenant_id,
+        user_id=purchase.user_id,
+    )
+    return basket.callback_url if basket else None
 
 
 class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
@@ -114,6 +129,7 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
             **item.model_dump(),
             ipgs=merge_available_ipgs(item.available_ipgs),
             wallets=wallets,
+            return_url=await basket_return_url(item),
         )
 
     async def create_item(
@@ -182,13 +198,16 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         if ipg is None:
             ipg = (item.available_ipgs or ["ipg"])[0]
 
+        phone = gateway_mobile(user.phone if user else None) or gateway_mobile(
+            await fetch_user_phone(request, item.user_id)
+        )
         start_data = await start_purchase(
             purchase=item,
             tenant_id=item.tenant_id,
             ipg=ipg,
             amount=amount,
             user_id=item.user_id,
-            phone=user.phone if user else None,
+            phone=phone,
             network=network,
         )
 

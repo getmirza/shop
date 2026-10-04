@@ -1,3 +1,4 @@
+# ruff: file-ignore[ambiguous-unicode-character-string] - Persian digits are the test data
 import logging
 from decimal import Decimal
 from types import SimpleNamespace

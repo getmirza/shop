@@ -5,6 +5,7 @@ from decimal import Decimal
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from ufaas.services import AccountingClient
 
+from apps.basket.notify import notify_bot_charged
 from apps.basket.pricing import reprice_coin_items
 from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
@@ -43,12 +44,15 @@ async def reserve_basket(basket: Basket, *, save: bool = True) -> Basket:
 
 
 async def buy_basket(basket: Basket, *, save: bool = True) -> Basket:
+    was_paid = basket.status == BasketStatusEnum.paid
     buy_tasks = [item.buy_product() for item in basket.items.values()]
     asyncio.gather(*buy_tasks)
     basket.status = BasketStatusEnum.paid
     await purchase_basket_saas(basket, basket.tenant_id)
     if save:
-        return await basket.save()
+        await basket.save()
+    if not was_paid:
+        await notify_bot_charged(basket)
     return basket
 
 

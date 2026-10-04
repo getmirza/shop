@@ -39,7 +39,7 @@ async def list_public_products(
     item_type: ItemType | None = Query(
         None, description="Optional product type filter"
     ),
-):
+) -> dict[str, object]:
     from server.config import Settings as ShopSettings
 
     settings = ShopSettings()
