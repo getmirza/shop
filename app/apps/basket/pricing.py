@@ -28,7 +28,17 @@ def coin_quota(item: object) -> Decimal | None:
         if bundle.get("asset") != COIN_ASSET:
             return None
         total += Decimal(str(bundle["quota"]))
+    # Bonus coins are a gift inside the bundle: only the paid coins are priced.
+    total -= _bonus_coins(meta)
     return total if total > 0 else None
+
+
+def _bonus_coins(meta: dict) -> Decimal:
+    try:
+        bonus = Decimal(str(meta.get("bonus_coins") or 0))
+    except ArithmeticError:
+        return Decimal(0)
+    return bonus if bonus.is_finite() and bonus > 0 else Decimal(0)
 
 
 def apply_coin_rate(item: object, quota: Decimal, rate: CoinRate) -> None:

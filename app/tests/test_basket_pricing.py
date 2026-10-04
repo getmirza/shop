@@ -154,3 +154,36 @@ async def test_discount_never_exceeds_subtotal(
 
     assert basket.discount.discount == Decimal(100)
     assert basket.amount == Decimal(0)
+
+
+@pytest.mark.asyncio
+async def test_bonus_coins_are_a_gift_and_are_not_charged(rate: AsyncMock) -> None:
+    # 1200 coins = 1000 paid + 200 bonus, as in the public catalog.
+    pack = _item("big", quota="1200", meta_data={"bonus_coins": 200})
+
+    await pricing.reprice_coin_items([pack])
+
+    assert pack.unit_price == Decimal("27000000")
+    assert pack.bundles[0]["quota"] == "1200"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bonus", ["200", 200, 200.0])
+async def test_bonus_coins_accept_string_and_number(
+    rate: AsyncMock, bonus: object
+) -> None:
+    pack = _item("big", quota="1200", meta_data={"bonus_coins": bonus})
+
+    await pricing.reprice_coin_items([pack])
+
+    assert pack.unit_price == Decimal("27000000")
+
+
+@pytest.mark.asyncio
+async def test_pack_made_only_of_bonus_keeps_its_price(rate: AsyncMock) -> None:
+    pack = _item("free", quota="50", meta_data={"bonus_coins": 50})
+
+    await pricing.reprice_coin_items([pack])
+
+    assert pack.unit_price == Decimal(1)
+    rate.assert_not_awaited()
