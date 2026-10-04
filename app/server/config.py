@@ -41,6 +41,11 @@ class Settings(config.Settings):
     crypto_default_network: str = os.getenv("CRYPTO_DEFAULT_NETWORK", "TRON")
     # Provisional list price: 1 coin = 1 US cent. FX conversion lives in crypto-ipg.
     coin_usd: str = os.getenv("COIN_USD", "0.01")
+    # Internal bot API that sends the "charged" message after a bot purchase.
+    bot_base_url: str = os.getenv(
+        "BOT_BASE_URL", "http://mirza-bot-app-1:8000/api/bot/v1"
+    )
+    bot_webhook_api_key: str = os.getenv("BOT_WEBHOOK_API_KEY", "")
     # Tenant whose active products are exposed on the public catalog endpoint.
     shop_public_tenant: str = os.getenv("SHOP_PUBLIC_TENANT", "")
 
