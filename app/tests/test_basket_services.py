@@ -4,11 +4,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from apps.basket import services as basket_services
 from apps.basket.models import Basket
 from apps.basket.schemas import BasketItemSchema
-from apps.basket import services as basket_services
 from apps.basket.services import create_saas_enrollment
 from apps.product.schemas import ItemType
+from utils.fx import CoinRate
 
 
 def _saas_item() -> BasketItemSchema:
@@ -122,6 +123,11 @@ async def test_create_invoice_settlement_checkout_builds_linked_basket(
     # Given: a pending workspace invoice owned by the authenticated scope.
     _InvoiceClient.token_requests.clear()
     monkeypatch.setattr(basket_services, "AccountingClient", _InvoiceClient)
+    monkeypatch.setattr(
+        basket_services,
+        "coin_rate",
+        AsyncMock(return_value=CoinRate(Decimal("2700000"), Decimal("0.01"))),
+    )
     checkout = AsyncMock(return_value="https://pay.example/checkout")
     monkeypatch.setattr(basket_services, "create_checkout_basket_url", checkout)
 
@@ -141,7 +147,9 @@ async def test_create_invoice_settlement_checkout_builds_linked_basket(
     assert basket is not None
     assert basket.workspace_id == "workspace-1"
     assert basket.currency == "IRR"
-    assert basket.items["invoice-1"].unit_price == Decimal("3750")
+    # 2.5 coins x $0.01 x 2,700,000 IRR, not the invoice's stamped irr_amount.
+    assert basket.items["invoice-1"].unit_price == Decimal("67500")
+    assert basket.items["invoice-1"].meta_data["usd_irr_rate"] == "2700000"
     bundles = basket.items["invoice-1"].bundles
     assert len(bundles) == 1
     assert bundles[0]["asset"] == "coin"

@@ -5,11 +5,13 @@ from decimal import Decimal
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from ufaas.services import AccountingClient
 
+from apps.basket.pricing import reprice_coin_items
 from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
 from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.currency import Currency
+from utils.fx import coin_rate
 from utils.saas import (
     AcquisitionType,
     EnrollmentCreateSchema,
@@ -116,7 +118,10 @@ async def create_checkout_basket_url(
         )
     if callback_url is not None:
         basket.callback_url = callback_url
-        await basket.save()
+    # Fix the rial price now, at the dollar rate of the moment of purchase.
+    await reprice_coin_items(basket.items.values())
+    await refresh_discount(basket)
+    await basket.save()
 
     await reserve_basket(basket, save=False)
 
@@ -158,15 +163,22 @@ async def create_invoice_settlement_checkout(
             f"Invoice is {invoice.status.value}",
         )
 
+    # Debt is owed in coins; the rial price is fixed now, at the live dollar rate,
+    # not at the (informational) irr_amount stamped when the invoice was issued.
+    rate = await coin_rate()
     item = BasketItemSchema(
         uid=invoice.uid,
         name=f"تسویه بدهی پس‌پرداخت {invoice.period_jalali}",
-        unit_price=invoice.irr_amount,
+        unit_price=rate.irr_price(invoice.coin_amount),
         currency=Currency.IRR,
         quantity=Decimal(1),
         item_type=ItemType.saas_package,
         bundles=[{"asset": "coin", "quota": invoice.coin_amount}],
-        meta_data={"invoice_id": invoice.uid},
+        meta_data={
+            "invoice_id": invoice.uid,
+            "usd_irr_rate": str(rate.usd_irr),
+            "coin_usd": str(rate.coin_usd),
+        },
     )
     basket = await Basket(
         tenant_id=tenant_id,
@@ -281,6 +293,30 @@ async def apply_discount(basket: Basket, voucher_code: VoucherSchema | None) -> 
     await voucher.save()
 
     return basket
+
+
+async def refresh_discount(basket: Basket) -> None:
+    """Recompute the voucher discount after the items were repriced.
+
+    The amount stored by ``apply_discount`` was computed on the old subtotal.
+    The redeemed counter is untouched: the voucher was already counted.
+    """
+    if not basket.discount:
+        return
+    from apps.voucher.models import Voucher
+
+    voucher = await Voucher.get_by_code(
+        basket.tenant_id, basket.discount.code, basket.user_id
+    )
+    subtotal = basket.subtotal
+    discount = (
+        voucher.calculate_discount(subtotal)
+        if voucher is not None
+        else basket.discount.discount
+    )
+    basket.discount = basket.discount.model_copy(
+        update={"discount": min(discount, subtotal)}
+    )
 
 
 async def validate_basket(basket: Basket) -> None:
