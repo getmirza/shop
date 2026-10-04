@@ -5,6 +5,7 @@ from pydantic import Field
 
 from utils.currency import Currency
 
+from .pricing import reprice_coin_items
 from .schemas import (
     BasketDataSchema,
     BasketDetailSchema,
@@ -39,12 +40,14 @@ class Basket(BasketDataSchema, TenantUserEntity):
     async def add_basket_item(
         self, item: BasketItemSchema, exclusive: bool = False
     ) -> None:
-        item_dict = item.model_dump(exclude=["uid", "quantity"])
-
         if exclusive:
             self.items.clear()
             if item.currency:
                 self.currency = Currency(item.currency)
+
+        # One rate for the whole basket, so equal packages still merge.
+        await reprice_coin_items([*self.items.values(), item])
+        item_dict = item.model_dump(exclude=["uid", "quantity"])
 
         for existing_item in self.items.values():
             if existing_item.model_dump(exclude=["uid", "quantity"]) == item_dict:
