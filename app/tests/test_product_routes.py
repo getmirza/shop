@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001 - the test data uses Persian digits on purpose
 import logging
 from decimal import Decimal
 from types import SimpleNamespace
