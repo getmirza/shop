@@ -43,16 +43,50 @@ async def reserve_basket(basket: Basket, *, save: bool = True) -> Basket:
     return basket
 
 
+async def _claim_basket(basket: Basket) -> bool:
+    """
+    Mark the basket paid in the database, once.
+
+    The update only matches a basket that is not paid yet, so a reloaded return
+    link or two simultaneous requests cannot both get the claim.
+    """
+    if basket.id is None:
+        return basket.status != BasketStatusEnum.paid
+    claimed = await Basket.get_pymongo_collection().find_one_and_update(
+        {"_id": basket.id, "status": {"$ne": BasketStatusEnum.paid.value}},
+        {"$set": {"status": BasketStatusEnum.paid.value}},
+    )
+    return claimed is not None
+
+
+async def _release_basket_claim(basket: Basket, previous: BasketStatusEnum) -> None:
+    """Undo the claim after a failed purchase so the payment can be retried."""
+    basket.status = previous
+    if basket.id is not None:
+        await Basket.get_pymongo_collection().update_one(
+            {"_id": basket.id, "status": BasketStatusEnum.paid.value},
+            {"$set": {"status": previous.value}},
+        )
+
+
 async def buy_basket(basket: Basket, *, save: bool = True) -> Basket:
-    was_paid = basket.status == BasketStatusEnum.paid
-    buy_tasks = [item.buy_product() for item in basket.items.values()]
-    asyncio.gather(*buy_tasks)
+    previous = basket.status
+    if not await _claim_basket(basket):
+        logging.info("Basket %s is already paid; nothing to fulfil", basket.uid)
+        basket.status = BasketStatusEnum.paid
+        return basket
+
     basket.status = BasketStatusEnum.paid
-    await purchase_basket_saas(basket, basket.tenant_id)
+    try:
+        buy_tasks = [item.buy_product() for item in basket.items.values()]
+        asyncio.gather(*buy_tasks)
+        await purchase_basket_saas(basket, basket.tenant_id)
+    except Exception:
+        await _release_basket_claim(basket, previous)
+        raise
     if save:
         await basket.save()
-    if not was_paid:
-        await notify_bot_charged(basket)
+    await notify_bot_charged(basket)
     return basket
 
 
