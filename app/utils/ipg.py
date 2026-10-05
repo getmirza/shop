@@ -10,6 +10,7 @@ from fastapi_mongo_base.schemas import (
 from pydantic import (
     BaseModel,
 )
+
 from server.config import Settings
 from utils.accounting import AccountingClient
 

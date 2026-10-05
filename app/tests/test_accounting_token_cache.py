@@ -99,6 +99,7 @@ async def test_failed_exchange_is_not_cached(monkeypatch: pytest.MonkeyPatch) ->
     async def flaky_exchange(self: object, scopes: list[str]) -> str:
         nonlocal calls
         del self, scopes
+        await asyncio.sleep(0)
         calls += 1
         if calls == 1:
             raise RuntimeError("429")
