@@ -5,7 +5,6 @@ from decimal import Decimal
 import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from ufaas.proposal import ProposalSchema
-from ufaas.services import AccountingClient
 
 from apps.purchase.crypto import (
     create_crypto_payment,
@@ -18,6 +17,7 @@ from apps.purchase.crypto import (
 )
 from apps.tenant.models import Tenant
 from server.config import Settings
+from utils.accounting import AccountingClient
 from utils.ipg import (
     IPGPaymentSchema,
     PaymentSchema,

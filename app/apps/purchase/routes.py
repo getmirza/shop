@@ -6,11 +6,11 @@ from fastapi.responses import RedirectResponse
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from fastapi_mongo_base.errors.status import ForbiddenError
 from fastapi_mongo_base.utils import usso_routes
-from ufaas.services import AccountingClient
 from usso import UserData, authorization
 
 from apps.tenant.models import Tenant
 from server.config import Settings
+from utils.accounting import AccountingClient
 from utils.currency import Currency
 from utils.phone import gateway_mobile
 from utils.schemas import CryptoPaymentView, RedirectUrlSchema
