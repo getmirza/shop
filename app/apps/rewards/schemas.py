@@ -44,8 +44,15 @@ class GiftCodeRedeemSchema(BaseModel):
 class RewardSettingsSchema(TenantScopedEntitySchema):
     reward_coins: Decimal
     reward_days: int
+    referral_invitee_coins: Decimal
+    referral_referrer_coins: Decimal
 
-    @field_validator("reward_coins", mode="before")
+    @field_validator(
+        "reward_coins",
+        "referral_invitee_coins",
+        "referral_referrer_coins",
+        mode="before",
+    )
     @classmethod
     def validate_reward_coins(cls, value: Decimal) -> Decimal:
         return decimal_amount(value)
@@ -54,8 +61,15 @@ class RewardSettingsSchema(TenantScopedEntitySchema):
 class RewardSettingsUpdateSchema(BaseModel):
     reward_coins: Decimal | None = Field(default=None, gt=0)
     reward_days: int | None = Field(default=None, ge=1)
+    referral_invitee_coins: Decimal | None = Field(default=None, gt=0)
+    referral_referrer_coins: Decimal | None = Field(default=None, gt=0)
 
-    @field_validator("reward_coins", mode="before")
+    @field_validator(
+        "reward_coins",
+        "referral_invitee_coins",
+        "referral_referrer_coins",
+        mode="before",
+    )
     @classmethod
     def validate_reward_coins(cls, value: Decimal | None) -> Decimal | None:
         if value is None:
@@ -75,7 +89,7 @@ class RedeemResult(BaseModel):
 
 
 class USSOReferWebhookSchema(BaseModel):
-    event: Literal["referral.used"] = "referral.used"
+    event: Literal["referral.used", "referral_registered"] = "referral_registered"
     tenant_id: str
     referral_code: str
     referrer_user_id: str

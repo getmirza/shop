@@ -6,8 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from apps.rewards import services
-from apps.rewards.models import GiftCode
+from apps.rewards import services, webhooks
+from apps.rewards.models import GiftCode, ReferralRewardGrant
+from apps.rewards.schemas import USSOReferWebhookSchema
 
 
 class FakeEnrollmentResponse:
@@ -157,3 +158,86 @@ def test_reward_models_are_registered_with_beanie() -> None:
             "its declared indexes will never be created. Check that its "
             "Settings class sets `__abstract__ = False`."
         )
+
+
+class FailingFor(FakeAccountingClient):
+    """Fails the enrollment post for the users listed in ``fail_users``."""
+
+    fail_users: ClassVar[set[str]] = set()
+
+    async def post(
+        self, *, url: str, json: dict[str, object]
+    ) -> FakeEnrollmentResponse:
+        if json["user_id"] in self.fail_users:
+            raise RuntimeError("core down")
+        return await super().post(url=url, json=json)
+
+
+def _referral(tenant_id: str) -> USSOReferWebhookSchema:
+    return USSOReferWebhookSchema(
+        tenant_id=tenant_id,
+        referral_code="ABC",
+        referrer_user_id="referrer-1",
+        invitee_user_id=f"invitee-{uuid4()}",
+    )
+
+
+@pytest.fixture
+def referral_env(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    notified: list[dict[str, object]] = []
+
+    async def fake_notify(**kwargs: object) -> None:  # ruff: ignore[unused-async]
+        notified.append(kwargs)
+
+    monkeypatch.setattr(webhooks, "AccountingClient", FailingFor)
+    monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
+    FailingFor.fail_users = set()
+    return notified
+
+
+@pytest.mark.asyncio
+async def test_total_failure_frees_the_grant_for_retry(
+    referral_env: list[dict[str, object]],
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    payload = _referral(tenant_id)
+    FailingFor.fail_users = {payload.referrer_user_id, payload.invitee_user_id}
+
+    with pytest.raises(RuntimeError):
+        await webhooks.grant_referral_reward(tenant_id, payload)
+    assert (
+        await ReferralRewardGrant.find_one({"referee_user_id": payload.invitee_user_id})
+        is None
+    )
+
+    FailingFor.fail_users = set()
+    await webhooks.grant_referral_reward(tenant_id, payload)
+    assert len(FailingFor.posts) == 2
+    assert len(referral_env) == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_failure_keeps_grant_and_skips_notice_if_referrer_unpaid(
+    referral_env: list[dict[str, object]],
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    payload = _referral(tenant_id)
+    FailingFor.fail_users = {payload.referrer_user_id}
+
+    await webhooks.grant_referral_reward(tenant_id, payload)
+    await webhooks.grant_referral_reward(tenant_id, payload)  # re-delivery
+
+    assert [p["json"]["user_id"] for p in FailingFor.posts] == [payload.invitee_user_id]
+    assert referral_env == []
+
+
+@pytest.mark.asyncio
+async def test_self_referral_is_ignored(referral_env: list[dict[str, object]]) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    payload = _referral(tenant_id)
+    payload.invitee_user_id = payload.referrer_user_id
+
+    await webhooks.grant_referral_reward(tenant_id, payload)
+
+    assert FailingFor.posts == []
+    assert referral_env == []

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import secrets
 
 from fastapi_mongo_base.errors.status import ForbiddenError
@@ -9,7 +10,10 @@ from server.config import Settings
 from utils.saas import AcquisitionType, Bundle, EnrollmentCreateSchema
 
 from .models import ReferralRewardGrant, RewardSettings
+from .notify import notify_bot_referral_reward
 from .schemas import USSOReferWebhookSchema
+
+logger = logging.getLogger(__name__)
 
 
 def verify_usso_webhook_secret(provided_secret: str | None) -> None:
@@ -24,35 +28,57 @@ async def grant_referral_reward(
     tenant_id: str,
     payload: USSOReferWebhookSchema,
 ) -> None:
+    """Gift the invitee a signup bonus and the referrer a reward, once per invitee."""
+    if payload.referrer_user_id == payload.invitee_user_id:
+        return
+    grant = ReferralRewardGrant(
+        tenant_id=tenant_id,
+        referrer_user_id=payload.referrer_user_id,
+        referee_user_id=payload.invitee_user_id,
+    )
     try:
-        await ReferralRewardGrant(
-            tenant_id=tenant_id,
-            referrer_user_id=payload.referrer_user_id,
-            referee_user_id=payload.invitee_user_id,
-        ).save()
+        await grant.save()
     except DuplicateKeyError:
         return
 
     settings = await RewardSettings.get_or_create(tenant_id)
+    amounts = {
+        payload.invitee_user_id: settings.referral_invitee_coins,
+        payload.referrer_user_id: settings.referral_referrer_coins,
+    }
 
-    def enrollment(user_id: str) -> EnrollmentCreateSchema:
-        return EnrollmentCreateSchema(
+    async def give(user_id: str) -> None:
+        enrollment = EnrollmentCreateSchema(
             user_id=user_id,
-            bundles=[Bundle(asset="coin", quota=settings.reward_coins)],
+            bundles=[Bundle(asset="coin", quota=amounts[user_id])],
             duration=settings.reward_days,
             acquisition_type=AcquisitionType.gifted,
+            meta_data={"source": "referral", "referral_code": payload.referral_code},
         )
-
-    async def grant(user_id: str) -> None:
         response = await client.post(
             url=f"{Settings.core_url}/api/saas/v1/enrollments",
-            json=enrollment(user_id).model_dump(mode="json"),
+            json=enrollment.model_dump(mode="json"),
         )
         response.raise_for_status()
 
     async with AccountingClient(tenant_id) as client:
         await client.get_token("create:finance/saas/enrollment")
-        await asyncio.gather(*[
-            grant(user_id)
-            for user_id in (payload.referrer_user_id, payload.invitee_user_id)
-        ])
+        outcomes = await asyncio.gather(*map(give, amounts), return_exceptions=True)
+
+    results = dict(zip(amounts, outcomes, strict=True))
+    failures = {u: r for u, r in results.items() if isinstance(r, BaseException)}
+    if len(failures) == len(results):
+        # Nothing was paid: free the dedup slot so a re-delivery can retry.
+        await grant.delete()
+        raise next(iter(failures.values()))
+    if failures:
+        # Half paid: keep the grant so a retry cannot pay the other side twice.
+        logger.error(
+            "Partial referral reward for %s: %s", payload.invitee_user_id, failures
+        )
+    if payload.referrer_user_id not in failures:
+        await notify_bot_referral_reward(
+            referrer_user_id=payload.referrer_user_id,
+            invitee_user_id=payload.invitee_user_id,
+            coins=settings.referral_referrer_coins,
+        )

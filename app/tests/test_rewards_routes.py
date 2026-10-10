@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal
 from typing import ClassVar, Self
 from uuid import uuid4
 
@@ -207,11 +208,55 @@ async def test_webhook_duplicate_delivery_is_idempotent(
     assert FakeAccountingClient.token_requests == [
         "create:finance/saas/enrollment",
     ]
-    rewarded_users = {
-        post["json"]["user_id"]
+    coins = {
+        post["json"]["user_id"]: post["json"]["bundles"][0]["quota"]
         for post in FakeAccountingClient.posts
     }
-    assert rewarded_users == {
-        payload["referrer_user_id"],
-        payload["invitee_user_id"],
+    assert coins == {
+        payload["invitee_user_id"]: "100",
+        payload["referrer_user_id"]: "30",
     }
+    assert all(
+        post["json"]["acquisition_type"] == "gifted"
+        and post["json"]["status"] == "active"
+        for post in FakeAccountingClient.posts
+    )
+
+
+@pytest.mark.asyncio
+async def test_referral_registered_event_grants_and_notifies_bot_once(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeAccountingClient.posts = []
+    monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
+    monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
+    notified: list[dict[str, object]] = []
+
+    async def fake_notify(**kwargs: object) -> None:  # ruff: ignore[unused-async]
+        notified.append(kwargs)
+
+    monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
+    payload = {
+        "event": "referral_registered",
+        "tenant_id": f"tenant-{uuid4()}",
+        "referral_code": "ABC123",
+        "referrer_user_id": "referrer-1",
+        "invitee_user_id": f"invitee-{uuid4()}",
+    }
+    headers = {"X-Webhook-Secret": "correct-secret"}
+
+    for _ in range(2):
+        response = await client.post(
+            "/rewards/webhooks/usso-refer", json=payload, headers=headers
+        )
+        assert response.status_code == 204
+
+    assert len(FakeAccountingClient.posts) == 2
+    assert notified == [
+        {
+            "referrer_user_id": "referrer-1",
+            "invitee_user_id": payload["invitee_user_id"],
+            "coins": Decimal("30"),
+        }
+    ]
