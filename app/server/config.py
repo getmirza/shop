@@ -18,6 +18,9 @@ class Settings(config.Settings):
     base_path: str = "/api/shop/v1"
     core_url: str = os.getenv("CORE_URL", "https://getmirza.ir")
     usso_webhook_secret: str = os.getenv("USSO_WEBHOOK_SECRET", "")
+    # Default referral rewards (coins); per-tenant RewardSettings can override.
+    referral_invitee_coins: str = os.getenv("REFERRAL_INVITEE_COINS", "100")
+    referral_referrer_coins: str = os.getenv("REFERRAL_REFERRER_COINS", "30")
 
     coverage_dir: Path = base_dir / "htmlcov"
     currency: str = "IRR"

@@ -237,7 +237,7 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         notified.append(kwargs)
 
     monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
-    # Referral invitee and referrer each receive 20 coins.
+    # Defaults come from REFERRAL_INVITEE_COINS / REFERRAL_REFERRER_COINS (100/30).
     payload = {
         "event": "referral_registered",
         "tenant_id": f"tenant-{uuid4()}",
@@ -258,6 +258,6 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         {
             "referrer_user_id": "referrer-1",
             "invitee_user_id": payload["invitee_user_id"],
-            "coins": Decimal("20"),
+            "coins": Decimal("30"),
         }
     ]

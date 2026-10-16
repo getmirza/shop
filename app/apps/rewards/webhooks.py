@@ -28,7 +28,7 @@ async def grant_referral_reward(
     tenant_id: str,
     payload: USSOReferWebhookSchema,
 ) -> None:
-    """Gives each side 20 coins, once per invitee despite webhook redelivery."""
+    """Pays the configured referral coins to each side, once per invitee despite webhook redelivery."""
     if payload.referrer_user_id == payload.invitee_user_id:
         return
     grant = ReferralRewardGrant(
