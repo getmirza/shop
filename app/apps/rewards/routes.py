@@ -17,6 +17,7 @@ from .schemas import (
     RewardSettingsSchema,
     RewardSettingsUpdateSchema,
     USSOReferWebhookSchema,
+    USSOUserWebhookSchema,
 )
 
 
@@ -54,6 +55,12 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
         self.router.add_api_route(
             "/webhooks/usso-refer",
             self.receive_usso_referral,
+            methods=["POST"],
+            status_code=204,
+        )
+        self.router.add_api_route(
+            "/webhooks/usso-signup",
+            self.receive_usso_signup,
             methods=["POST"],
             status_code=204,
         )
@@ -126,6 +133,17 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
         # USSO is configured per tenant to send this custom shared-secret header.
         webhooks.verify_usso_webhook_secret(x_webhook_secret)
         await webhooks.grant_referral_reward(data.tenant_id, data)
+
+    async def receive_usso_signup(
+        self,
+        data: USSOUserWebhookSchema,
+        x_webhook_secret: str | None = Header(
+            default=None,
+            alias="X-Webhook-Secret",
+        ),
+    ) -> None:
+        webhooks.verify_usso_webhook_secret(x_webhook_secret)
+        await webhooks.grant_signup_reward(data.tenant_id, data)
 
 
 router = RewardsRouter(prefix="/rewards").router

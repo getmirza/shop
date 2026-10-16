@@ -46,11 +46,15 @@ class RewardSettingsSchema(TenantScopedEntitySchema):
     reward_days: int
     referral_invitee_coins: Decimal
     referral_referrer_coins: Decimal
+    referral_days: int
+    signup_coins: Decimal
+    signup_days: int
 
     @field_validator(
         "reward_coins",
         "referral_invitee_coins",
         "referral_referrer_coins",
+        "signup_coins",
         mode="before",
     )
     @classmethod
@@ -63,6 +67,9 @@ class RewardSettingsUpdateSchema(BaseModel):
     reward_days: int | None = Field(default=None, ge=1)
     referral_invitee_coins: Decimal | None = Field(default=None, gt=0)
     referral_referrer_coins: Decimal | None = Field(default=None, gt=0)
+    referral_days: int | None = Field(default=None, ge=1)
+    signup_coins: Decimal | None = Field(default=None, gt=0)
+    signup_days: int | None = Field(default=None, ge=1)
     # Total coins the referral campaign may pay out; 0 stops payouts.
     referral_budget_coins: Decimal | None = Field(default=None, ge=0)
 
@@ -70,6 +77,7 @@ class RewardSettingsUpdateSchema(BaseModel):
         "reward_coins",
         "referral_invitee_coins",
         "referral_referrer_coins",
+        "signup_coins",
         "referral_budget_coins",
         mode="before",
     )
@@ -89,6 +97,14 @@ class RedeemResult(BaseModel):
     ]
     reward_coins: Decimal | None = None
     reward_days: int | None = None
+
+
+class USSOUserWebhookSchema(BaseModel):
+    event: Literal["user.activated"] = "user.activated"
+    tenant_id: str
+    user_id: str
+
+    model_config = ConfigDict(extra="allow")
 
 
 class USSOReferWebhookSchema(BaseModel):

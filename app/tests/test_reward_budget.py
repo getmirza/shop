@@ -8,6 +8,7 @@ from apps.rewards import webhooks
 from apps.rewards.budget import REFERRAL_CAMPAIGN, release, reserve
 from apps.rewards.models import ReferralRewardGrant, RewardBudget
 from apps.rewards.schemas import USSOReferWebhookSchema
+from server.config import Settings
 
 
 class _Response:
@@ -57,6 +58,9 @@ def _fake_accounting(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(webhooks, "notify_bot_referral_reward", noop)
+    monkeypatch.setattr(webhooks, "notify_user_gift", noop)
+    monkeypatch.setattr(Settings, "referral_invitee_coins", "100")
+    monkeypatch.setattr(Settings, "referral_referrer_coins", "30")
 
 
 @pytest.mark.asyncio

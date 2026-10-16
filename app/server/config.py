@@ -19,8 +19,15 @@ class Settings(config.Settings):
     core_url: str = os.getenv("CORE_URL", "https://getmirza.ir")
     usso_webhook_secret: str = os.getenv("USSO_WEBHOOK_SECRET", "")
     # Default referral rewards (coins); per-tenant RewardSettings can override.
-    referral_invitee_coins: str = os.getenv("REFERRAL_INVITEE_COINS", "100")
-    referral_referrer_coins: str = os.getenv("REFERRAL_REFERRER_COINS", "30")
+    referral_invitee_coins: str = os.getenv("REFERRAL_INVITEE_COINS", "50")
+    referral_referrer_coins: str = os.getenv("REFERRAL_REFERRER_COINS", "50")
+    referral_days: str = os.getenv("REFERRAL_DAYS", "14")
+    # Gift for every newly activated account.
+    signup_coins: str = os.getenv("SIGNUP_COINS", "50")
+    signup_days: str = os.getenv("SIGNUP_DAYS", "14")
+    notification_url: str = os.getenv(
+        "NOTIFICATION_URL", "https://getmirza.ir/api/notification/v1"
+    )
 
     coverage_dir: Path = base_dir / "htmlcov"
     currency: str = "IRR"
