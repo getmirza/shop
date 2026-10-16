@@ -213,8 +213,8 @@ async def test_webhook_duplicate_delivery_is_idempotent(
         for post in FakeAccountingClient.posts
     }
     assert coins == {
-        payload["invitee_user_id"]: "20",
-        payload["referrer_user_id"]: "20",
+        payload["invitee_user_id"]: "100",
+        payload["referrer_user_id"]: "30",
     }
     assert all(
         post["json"]["acquisition_type"] == "gifted"
@@ -237,7 +237,7 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         notified.append(kwargs)
 
     monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
-    # Referral invitee and referrer each receive 20 coins.
+    # Defaults come from REFERRAL_INVITEE_COINS / REFERRAL_REFERRER_COINS (100/30).
     payload = {
         "event": "referral_registered",
         "tenant_id": f"tenant-{uuid4()}",
@@ -258,6 +258,20 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         {
             "referrer_user_id": "referrer-1",
             "invitee_user_id": payload["invitee_user_id"],
-            "coins": Decimal("20"),
+            "coins": Decimal("30"),
         }
     ]
+
+
+def test_referral_reward_defaults_follow_env_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apps.rewards.models import RewardSettings
+
+    monkeypatch.setattr(Settings, "referral_invitee_coins", "250")
+    monkeypatch.setattr(Settings, "referral_referrer_coins", "75")
+
+    settings = RewardSettings(tenant_id="tenant-env")
+
+    assert settings.referral_invitee_coins == Decimal(250)
+    assert settings.referral_referrer_coins == Decimal(75)

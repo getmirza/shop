@@ -7,6 +7,8 @@ from fastapi_mongo_base.utils.bsontools import decimal_amount
 from pydantic import Field, field_validator
 from pymongo import ASCENDING, IndexModel
 
+from server.config import Settings
+
 
 class GiftCode(TenantScopedEntity):
     code: str
@@ -89,8 +91,12 @@ class RewardSettings(TenantScopedEntity):
     reward_coins: Decimal = Decimal(50)
     reward_days: int = 7
     # Referral loop: the invitee's signup bonus and the referrer's reward.
-    referral_invitee_coins: Decimal = Decimal(20)
-    referral_referrer_coins: Decimal = Decimal(20)
+    referral_invitee_coins: Decimal = Field(
+        default_factory=lambda: Decimal(Settings.referral_invitee_coins)
+    )
+    referral_referrer_coins: Decimal = Field(
+        default_factory=lambda: Decimal(Settings.referral_referrer_coins)
+    )
 
     @field_validator(
         "reward_coins",
