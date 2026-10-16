@@ -87,6 +87,23 @@ class ReferralRewardGrant(TenantScopedEntity):
         ]
 
 
+class SignupRewardGrant(TenantScopedEntity):
+    """One row per rewarded user; its unique index makes redelivery harmless."""
+
+    user_id: str
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("tenant_id", ASCENDING), ("user_id", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"user_id": {"$exists": True}},
+            ),
+        ]
+
+
 class RewardBudget(TenantScopedEntity):
     """Spending cap and running total (coins) of one reward campaign."""
 
@@ -122,10 +139,18 @@ class RewardSettings(TenantScopedEntity):
         default_factory=lambda: Decimal(Settings.referral_referrer_coins)
     )
 
+    referral_days: int = Field(default_factory=lambda: int(Settings.referral_days))
+    # Gift for every newly activated account.
+    signup_coins: Decimal = Field(
+        default_factory=lambda: Decimal(Settings.signup_coins)
+    )
+    signup_days: int = Field(default_factory=lambda: int(Settings.signup_days))
+
     @field_validator(
         "reward_coins",
         "referral_invitee_coins",
         "referral_referrer_coins",
+        "signup_coins",
         mode="before",
     )
     @classmethod

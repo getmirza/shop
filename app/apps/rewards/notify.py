@@ -1,13 +1,82 @@
-"""Tell the bot a referrer earned a reward so it can congratulate them."""
+"""Tell users, and the bot, about gifts they received."""
 
 import logging
 from decimal import Decimal
 
 import httpx
+from ufaas.services import AccountingClient
 
 from server.config import Settings
 
 logger = logging.getLogger(__name__)
+
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+_NOTIFICATION_SCOPE = "create:notification/notification/notification"
+
+_MESSAGES = {
+    "signup": (
+        "هدیه‌ی ورود به میرزا",
+        "{coins} سکه هدیه به حساب شما اضافه شد. این هدیه تا {days} روز اعتبار دارد.",
+    ),
+    "referral_invitee": (
+        "هدیه‌ی دعوت",
+        "{coins} سکه هدیه‌ی دعوت به حساب شما اضافه شد. "
+        "این هدیه تا {days} روز اعتبار دارد.",
+    ),
+    "referral_referrer": (
+        "هدیه‌ی دعوت از دوستان",
+        "یکی از دوستان شما با دعوت شما ثبت‌نام کرد و {coins} سکه هدیه گرفتید. "
+        "این هدیه تا {days} روز اعتبار دارد.",
+    ),
+}
+
+
+def _fa(value: Decimal | int) -> str:
+    text = format(value, "f") if isinstance(value, Decimal) else str(value)
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text.translate(_PERSIAN_DIGITS)
+
+
+def gift_message(*, source: str, coins: Decimal, days: int) -> tuple[str, str]:
+    """Return the Persian (title, message) for a gift of ``coins`` for ``days``."""
+    title, template = _MESSAGES[source]
+    return title, template.format(coins=_fa(coins), days=_fa(days))
+
+
+async def _post_notification(tenant_id: str, payload: dict[str, object]) -> None:
+    async with AccountingClient(tenant_id) as client:
+        await client.get_token(_NOTIFICATION_SCOPE)
+        response = await client.post(
+            url=f"{Settings.notification_url.rstrip('/')}/notifications",
+            json=payload,
+        )
+        response.raise_for_status()
+
+
+async def notify_user_gift(
+    *,
+    tenant_id: str,
+    user_id: str,
+    source: str,
+    coins: Decimal,
+    days: int,
+) -> None:
+    """Best effort: the coins are already granted, so a failure is only logged."""
+    title, message = gift_message(source=source, coins=coins, days=days)
+    payload = {
+        "title": title,
+        "message": message,
+        "delivery_type": "user",
+        "user_id": user_id,
+        "category": "reward",
+        "priority": "medium",
+        "meta_data": {"source": source, "coins": format(coins, "f"), "days": days},
+    }
+    try:
+        await _post_notification(tenant_id, payload)
+    except Exception:
+        logger.exception("Could not notify %s about the %s gift", user_id, source)
 
 
 async def notify_bot_referral_reward(

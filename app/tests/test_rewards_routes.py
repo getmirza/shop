@@ -13,6 +13,10 @@ from apps.rewards import webhooks
 from server.config import Settings
 
 
+async def _no_user_gift_notice(**kwargs: object) -> None:
+    await asyncio.sleep(0)
+
+
 class FakeEnrollmentResponse:
     def raise_for_status(self) -> None:
         return None
@@ -181,6 +185,7 @@ async def test_webhook_duplicate_delivery_is_idempotent(
     FakeAccountingClient.token_requests = []
     monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
     monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
+    monkeypatch.setattr(webhooks, "notify_user_gift", _no_user_gift_notice)
     payload = {
         "event": "referral.used",
         "tenant_id": f"tenant-{uuid4()}",
@@ -213,8 +218,8 @@ async def test_webhook_duplicate_delivery_is_idempotent(
         for post in FakeAccountingClient.posts
     }
     assert coins == {
-        payload["invitee_user_id"]: "100",
-        payload["referrer_user_id"]: "30",
+        payload["invitee_user_id"]: "50",
+        payload["referrer_user_id"]: "50",
     }
     assert all(
         post["json"]["acquisition_type"] == "gifted"
@@ -231,13 +236,14 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
     FakeAccountingClient.posts = []
     monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
     monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
+    monkeypatch.setattr(webhooks, "notify_user_gift", _no_user_gift_notice)
     notified: list[dict[str, object]] = []
 
     async def fake_notify(**kwargs: object) -> None:  # ruff: ignore[unused-async]
         notified.append(kwargs)
 
     monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
-    # Defaults come from REFERRAL_INVITEE_COINS / REFERRAL_REFERRER_COINS (100/30).
+    # Defaults come from REFERRAL_INVITEE_COINS / REFERRAL_REFERRER_COINS (50/50).
     payload = {
         "event": "referral_registered",
         "tenant_id": f"tenant-{uuid4()}",
@@ -258,7 +264,7 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         {
             "referrer_user_id": "referrer-1",
             "invitee_user_id": payload["invitee_user_id"],
-            "coins": Decimal("30"),
+            "coins": Decimal("50"),
         }
     ]
 
