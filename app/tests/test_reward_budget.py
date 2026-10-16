@@ -138,3 +138,21 @@ async def test_failed_reward_refunds_the_reservation() -> None:
     )
     assert budget is not None
     assert budget.spent == Decimal(0)
+
+
+@pytest.mark.asyncio
+async def test_set_cap_creates_updates_and_clears_without_losing_spend() -> None:
+    from apps.rewards.budget import set_cap
+
+    tenant_id = f"tenant-{uuid4()}"
+
+    await set_cap(tenant_id, "c", Decimal(100))
+    assert await reserve(tenant_id, "c", Decimal(70)) is True
+    await set_cap(tenant_id, "c", Decimal(80))
+    assert await reserve(tenant_id, "c", Decimal(20)) is False
+    await set_cap(tenant_id, "c", None)
+    assert await reserve(tenant_id, "c", Decimal(20)) is True
+
+    budget = await RewardBudget.find_one({"tenant_id": tenant_id, "campaign_id": "c"})
+    assert budget is not None
+    assert budget.spent == Decimal(90)

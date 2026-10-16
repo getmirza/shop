@@ -7,6 +7,7 @@ from fastapi_mongo_base.utils.usso.principals import (
 )
 
 from . import services, webhooks
+from .budget import REFERRAL_CAMPAIGN, set_cap
 from .models import GiftCode, RewardSettings
 from .schemas import (
     GiftCodeCreateSchema,
@@ -105,10 +106,11 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
         user = await self.get_user(request)
         await self.authorize(action="admin", user=user, filter_data=None)
         settings = await RewardSettings.get_or_create(user.tenant_id)
-        for field, value in data.model_dump(
-            exclude_none=True,
-            exclude_unset=True,
-        ).items():
+        changes = data.model_dump(exclude_none=True, exclude_unset=True)
+        budget = changes.pop("referral_budget_coins", None)
+        if budget is not None:
+            await set_cap(user.tenant_id, REFERRAL_CAMPAIGN, budget)
+        for field, value in changes.items():
             setattr(settings, field, value)
         await settings.save()
         return settings

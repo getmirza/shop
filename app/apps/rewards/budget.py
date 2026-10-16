@@ -52,3 +52,19 @@ async def reserve(tenant_id: str, campaign_id: str, amount: Decimal) -> bool:
 async def release(tenant_id: str, campaign_id: str, amount: Decimal) -> None:
     """Return coins reserved for a grant that did not happen."""
     await _change(tenant_id, campaign_id, -amount)
+
+
+async def set_cap(tenant_id: str, campaign_id: str, cap: Decimal | None) -> None:
+    """Set or clear (``None``) a campaign cap; keeps the spend already counted."""
+    query = {"tenant_id": tenant_id, "campaign_id": campaign_id}
+    if await RewardBudget.find_one(query) is None:
+        try:
+            await RewardBudget(**query).save()
+        except DuplicateKeyError:
+            pass
+    update = (
+        {"$set": {"cap": Decimal128(str(cap))}}
+        if cap is not None
+        else {"$unset": {"cap": ""}}
+    )
+    await RewardBudget.get_pymongo_collection().update_one(query, update)
