@@ -54,6 +54,39 @@ async def _post_notification(tenant_id: str, payload: dict[str, object]) -> None
         response.raise_for_status()
 
 
+# The referrer is announced by the bot's dedicated referral-reward message.
+_BOT_GIFT_SOURCES = frozenset({"signup", "referral_invitee"})
+
+
+async def _post_bot_gift(payload: dict[str, object]) -> None:
+    async with httpx.AsyncClient(
+        base_url=Settings.bot_base_url.rstrip("/"),
+        headers={"x-api-key": Settings.bot_webhook_api_key},
+        timeout=10,
+    ) as client:
+        response = await client.post("/billing/gift-notice", json=payload)
+        response.raise_for_status()
+
+
+async def _notify_bot_gift(
+    *, user_id: str, source: str, coins: Decimal, days: int
+) -> None:
+    if not Settings.bot_webhook_api_key:
+        logger.warning("BOT_WEBHOOK_API_KEY is not set; bot not notified")
+        return
+    try:
+        await _post_bot_gift(
+            {
+                "user_id": user_id,
+                "source": source,
+                "coins": format(coins, "f"),
+                "days": days,
+            }
+        )
+    except Exception:
+        logger.exception("Could not notify the bot about the %s gift", source)
+
+
 async def notify_user_gift(
     *,
     tenant_id: str,
@@ -63,6 +96,8 @@ async def notify_user_gift(
     days: int,
 ) -> None:
     """Best effort: the coins are already granted, so a failure is only logged."""
+    if source in _BOT_GIFT_SOURCES:
+        await _notify_bot_gift(user_id=user_id, source=source, coins=coins, days=days)
     title, message = gift_message(source=source, coins=coins, days=days)
     payload = {
         "title": title,
