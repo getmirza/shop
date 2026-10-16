@@ -87,6 +87,30 @@ class ReferralRewardGrant(TenantScopedEntity):
         ]
 
 
+class RewardBudget(TenantScopedEntity):
+    """Spending cap and running total (coins) of one reward campaign."""
+
+    campaign_id: str
+    cap: Decimal | None = None  # None means unlimited
+    spent: Decimal = Decimal(0)
+
+    @field_validator("cap", "spent", mode="before")
+    @classmethod
+    def validate_amount(cls, value: Decimal | None) -> Decimal | None:
+        return None if value is None else decimal_amount(value)
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("tenant_id", ASCENDING), ("campaign_id", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"campaign_id": {"$exists": True}},
+            ),
+        ]
+
+
 class RewardSettings(TenantScopedEntity):
     reward_coins: Decimal = Decimal(50)
     reward_days: int = 7
