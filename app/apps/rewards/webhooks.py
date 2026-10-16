@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import secrets
+from decimal import Decimal
 
 from fastapi_mongo_base.errors.status import ForbiddenError
 from pymongo.errors import DuplicateKeyError
@@ -9,6 +10,7 @@ from ufaas.services import AccountingClient
 from server.config import Settings
 from utils.saas import AcquisitionType, Bundle, EnrollmentCreateSchema
 
+from .budget import REFERRAL_CAMPAIGN, release, reserve
 from .models import ReferralRewardGrant, RewardSettings
 from .notify import notify_bot_referral_reward
 from .schemas import USSOReferWebhookSchema
@@ -46,6 +48,16 @@ async def grant_referral_reward(
         payload.invitee_user_id: settings.referral_invitee_coins,
         payload.referrer_user_id: settings.referral_referrer_coins,
     }
+    total = sum(amounts.values(), Decimal(0))
+    if not await reserve(tenant_id, REFERRAL_CAMPAIGN, total):
+        # Keep no dedup row: a redelivery after the cap is raised can still pay.
+        await grant.delete()
+        logger.error(
+            "Referral budget exhausted for tenant %s; no reward for %s",
+            tenant_id,
+            payload.invitee_user_id,
+        )
+        return
 
     async def give(user_id: str) -> None:
         enrollment = EnrollmentCreateSchema(
@@ -53,7 +65,11 @@ async def grant_referral_reward(
             bundles=[Bundle(asset="coin", quota=amounts[user_id])],
             duration=settings.reward_days,
             acquisition_type=AcquisitionType.gifted,
-            meta_data={"source": "referral", "referral_code": payload.referral_code},
+            meta_data={
+                "source": "referral",
+                "campaign_id": REFERRAL_CAMPAIGN,
+                "referral_code": payload.referral_code,
+            },
         )
         response = await client.post(
             url=f"{Settings.core_url}/api/saas/v1/enrollments",
@@ -67,6 +83,8 @@ async def grant_referral_reward(
 
     results = dict(zip(amounts, outcomes, strict=True))
     failures = {u: r for u, r in results.items() if isinstance(r, BaseException)}
+    for user_id in failures:
+        await release(tenant_id, REFERRAL_CAMPAIGN, amounts[user_id])
     if len(failures) == len(results):
         # Nothing was paid: free the dedup slot so a re-delivery can retry.
         await grant.delete()

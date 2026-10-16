@@ -55,6 +55,7 @@ async def redeem_gift_code(
         bundles=[Bundle(asset="coin", quota=coins)],
         duration=days,
         acquisition_type=AcquisitionType.gifted,
+        meta_data={"source": "gift_code", "campaign_id": f"gift_code:{code}"},
     )
     async with AccountingClient(tenant_id) as client:
         await client.get_token("create:finance/saas/enrollment")

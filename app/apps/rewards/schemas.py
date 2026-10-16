@@ -63,11 +63,14 @@ class RewardSettingsUpdateSchema(BaseModel):
     reward_days: int | None = Field(default=None, ge=1)
     referral_invitee_coins: Decimal | None = Field(default=None, gt=0)
     referral_referrer_coins: Decimal | None = Field(default=None, gt=0)
+    # Total coins the referral campaign may pay out; 0 stops payouts.
+    referral_budget_coins: Decimal | None = Field(default=None, ge=0)
 
     @field_validator(
         "reward_coins",
         "referral_invitee_coins",
         "referral_referrer_coins",
+        "referral_budget_coins",
         mode="before",
     )
     @classmethod
