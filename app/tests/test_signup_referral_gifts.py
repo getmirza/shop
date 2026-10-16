@@ -155,3 +155,56 @@ def test_gift_message_is_persian_with_amount_and_days() -> None:
     assert "۵۰" in message
     assert "۱۴" in message
     assert title
+
+
+@pytest.mark.asyncio
+async def test_signup_and_invitee_gifts_also_reach_the_bot_but_not_the_referrer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    async def fake_bot(payload: dict[str, object]) -> None:  # ruff: ignore[unused-async]
+        sent.append(payload)
+
+    monkeypatch.setattr(Settings, "bot_webhook_api_key", "k")
+    monkeypatch.setattr(notify, "_post_bot_gift", fake_bot)
+    tenant_id = f"tenant-{uuid4()}"
+
+    await webhooks.grant_signup_reward(
+        tenant_id, USSOUserWebhookSchema(tenant_id=tenant_id, user_id="u-bot")
+    )
+    await webhooks.grant_referral_reward(
+        tenant_id,
+        USSOReferWebhookSchema(
+            tenant_id=tenant_id,
+            referral_code="C",
+            referrer_user_id="r-bot",
+            invitee_user_id="i-bot",
+        ),
+    )
+
+    # The referrer already gets the bot's dedicated referral-reward message.
+    assert [(p["user_id"], p["source"]) for p in sent] == [
+        ("u-bot", "signup"),
+        ("i-bot", "referral_invitee"),
+    ]
+    assert sent[0]["coins"] == "50"
+    assert sent[0]["days"] == 14
+
+
+@pytest.mark.asyncio
+async def test_bot_failure_does_not_stop_the_in_app_notification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def boom(payload: dict[str, object]) -> None:  # ruff: ignore[unused-async]
+        raise httpx.ConnectError("bot down")
+
+    monkeypatch.setattr(Settings, "bot_webhook_api_key", "k")
+    monkeypatch.setattr(notify, "_post_bot_gift", boom)
+    tenant_id = f"tenant-{uuid4()}"
+
+    await webhooks.grant_signup_reward(
+        tenant_id, USSOUserWebhookSchema(tenant_id=tenant_id, user_id="u-x")
+    )
+
+    assert len(_notifications()) == 1
