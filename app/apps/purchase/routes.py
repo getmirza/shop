@@ -15,6 +15,7 @@ from utils.currency import Currency
 from utils.phone import gateway_mobile
 from utils.schemas import CryptoPaymentView, RedirectUrlSchema
 from utils.texttools import add_query_params
+from utils.tracing import adopt_trace_id, stamp_meta
 from utils.usso import fetch_user_phone, get_usso
 from utils.wallets import get_wallets
 
@@ -155,6 +156,7 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = Purchase(
             tenant_id=user.tenant_id,
             user_id=data.user_id or user.user_id,
+            meta_data=stamp_meta() or None,  # lets the payment callback resume this trace
             **data.model_dump(exclude=["user_id"]),
         )  # type: ignore[missing-argument]
         await item.save()
@@ -247,6 +249,8 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         uid: str,
     ) -> object:
         item: Purchase = await self.model.get_by_uid(uid)
+        # The gateway redirect cannot send X-Trace-ID: continue the purchase's trace.
+        adopt_trace_id((item.meta_data or {}).get("trace_id"))
         purchase_status = item.status
 
         purchase: Purchase = await verify_purchase(

@@ -54,8 +54,9 @@ class Settings(config.Settings):
         log_config = {
             "formatters": {
                 "standard": {
-                    "format": "[{levelname} {name} : {filename}:{lineno} : {asctime} -> {funcName:10}] {message}",  # ruff: ignore[line-too-long]
+                    "format": "[{levelname} {name} : {filename}:{lineno} : {asctime} -> {funcName:10}] [trace={trace_id}] {message}",  # ruff: ignore[line-too-long]
                     "style": "{",
+                    "defaults": {"trace_id": "-"},
                 }
             },
             "handlers": {

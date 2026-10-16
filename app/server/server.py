@@ -8,10 +8,12 @@ from apps.purchase.routes import router as purchase_router
 from apps.rewards.routes import router as rewards_router
 from apps.tenant.routes import router as tenant_router
 from apps.voucher.routes import router as voucher_router
+from utils.tracing import install_tracing
 
 from . import config
 
 app = app_factory.create_app(settings=config.Settings())
+install_tracing(app)
 server_router = APIRouter()
 
 for router in [

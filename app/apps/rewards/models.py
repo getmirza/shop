@@ -89,8 +89,8 @@ class RewardSettings(TenantScopedEntity):
     reward_coins: Decimal = Decimal(50)
     reward_days: int = 7
     # Referral loop: the invitee's signup bonus and the referrer's reward.
-    referral_invitee_coins: Decimal = Decimal(100)
-    referral_referrer_coins: Decimal = Decimal(30)
+    referral_invitee_coins: Decimal = Decimal(20)
+    referral_referrer_coins: Decimal = Decimal(20)
 
     @field_validator(
         "reward_coins",

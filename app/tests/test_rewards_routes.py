@@ -213,8 +213,8 @@ async def test_webhook_duplicate_delivery_is_idempotent(
         for post in FakeAccountingClient.posts
     }
     assert coins == {
-        payload["invitee_user_id"]: "100",
-        payload["referrer_user_id"]: "30",
+        payload["invitee_user_id"]: "20",
+        payload["referrer_user_id"]: "20",
     }
     assert all(
         post["json"]["acquisition_type"] == "gifted"
@@ -237,6 +237,7 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         notified.append(kwargs)
 
     monkeypatch.setattr(webhooks, "notify_bot_referral_reward", fake_notify)
+    # Referral invitee and referrer each receive 20 coins.
     payload = {
         "event": "referral_registered",
         "tenant_id": f"tenant-{uuid4()}",
@@ -257,6 +258,6 @@ async def test_referral_registered_event_grants_and_notifies_bot_once(
         {
             "referrer_user_id": "referrer-1",
             "invitee_user_id": payload["invitee_user_id"],
-            "coins": Decimal("30"),
+            "coins": Decimal("20"),
         }
     ]

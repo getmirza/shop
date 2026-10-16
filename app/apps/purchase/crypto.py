@@ -11,6 +11,7 @@ from fastapi_mongo_base.core.exceptions import BaseHTTPException
 
 from server.config import Settings
 from utils.ipg import PaymentSchema, PaymentStatus
+from utils.tracing import adopt_trace_id
 
 if TYPE_CHECKING:
     from apps.purchase.models import Purchase
@@ -312,6 +313,7 @@ async def handle_crypto_callback(
     purchase = await Purchase.get_by_uid(purchase_uid)
     if purchase is None:
         raise BaseHTTPException(404, "purchase_not_found", "Purchase not found")
+    adopt_trace_id((purchase.meta_data or {}).get("trace_id"))
     payment_id = str(payload.get("id") or "")
     if payment_id not in purchase.tries:
         raise BaseHTTPException(
