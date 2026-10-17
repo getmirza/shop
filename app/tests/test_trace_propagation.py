@@ -15,13 +15,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
-from ufaas.services import AccountingClient
 
 from apps.basket import notify
 from apps.purchase import crypto, routes
 from apps.purchase.schemas import PurchaseCreateSchema
 from server.config import Settings
 from server.server import app as fastapi_app
+from utils.accounting import AccountingClient
 from utils import ipg
 from utils.tracing import get_trace_id, trace_scope
 from utils.wallets import get_wallets
