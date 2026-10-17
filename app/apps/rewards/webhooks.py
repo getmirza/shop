@@ -5,9 +5,9 @@ from decimal import Decimal
 
 from fastapi_mongo_base.errors.status import ForbiddenError
 from pymongo.errors import DuplicateKeyError
-from ufaas.services import AccountingClient
 
 from server.config import Settings
+from utils.accounting import AccountingClient
 from utils.saas import AcquisitionType, Bundle, EnrollmentCreateSchema
 
 from .budget import REFERRAL_CAMPAIGN, release, reserve

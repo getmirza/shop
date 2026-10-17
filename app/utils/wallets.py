@@ -1,5 +1,6 @@
-from ufaas.services import AccountingClient
 from ufaas.wallet import WalletDetailSchema
+
+from utils.accounting import AccountingClient
 
 # Relative on purpose: AccountingClient already prefixes its base_url
 # (<ACCOUNTING_SERVICE_URL>/api/accounting/v1); an absolute URL would bypass it.

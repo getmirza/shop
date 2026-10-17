@@ -3,7 +3,6 @@ import logging
 from decimal import Decimal
 
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
-from ufaas.services import AccountingClient
 
 from apps.basket.notify import notify_bot_charged
 from apps.basket.pricing import reprice_coin_items
@@ -11,6 +10,7 @@ from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
 from apps.tenant.models import Tenant
 from server.config import Settings
+from utils.accounting import AccountingClient
 from utils.currency import Currency
 from utils.fx import coin_rate
 from utils.saas import (
