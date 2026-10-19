@@ -14,6 +14,7 @@ from apps.purchase.crypto import (
     merge_available_ipgs,
     normalize_network,
     panel_checkout_url,
+    require_crypto_enabled,
 )
 from apps.tenant.models import Tenant
 from server.config import Settings
@@ -54,6 +55,8 @@ async def start_purchase(
     **kwargs: object,
 ) -> dict:
     del kwargs
+    if is_crypto_ipg(ipg):
+        require_crypto_enabled()
     if purchase.is_overdue():
         await purchase.fail()
         return {
@@ -102,9 +105,7 @@ async def start_purchase(
         phone=phone,
         idempotency_key=f"{purchase.uid}:{len(purchase.tries) + 1}",
     )
-    logging.info(
-        "IPGPaymentSchema: %s", ipg_schema.model_dump(exclude={"phone"})
-    )
+    logging.info("IPGPaymentSchema: %s", ipg_schema.model_dump(exclude={"phone"}))
 
     payment = await create_payment(tenant_id, ipg, ipg_schema)
     purchase.tries[payment.uid] = payment

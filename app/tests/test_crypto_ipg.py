@@ -20,6 +20,11 @@ from apps.purchase.crypto import (
 from utils.ipg import PaymentStatus
 
 
+@pytest.fixture(autouse=True)
+def enable_crypto_for_integration_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("apps.purchase.crypto.Settings.crypto_ipg_enabled", True)
+
+
 def test_is_crypto_ipg() -> None:
     assert is_crypto_ipg("crypto") is True
     assert is_crypto_ipg("CRYPTO") is True
@@ -64,9 +69,7 @@ def test_convert_rejects_unknown_currency() -> None:
 def test_merge_available_ipgs_appends_crypto_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "apps.purchase.crypto.Settings.crypto_ipg_api_key", "test-key"
-    )
+    monkeypatch.setattr("apps.purchase.crypto.Settings.crypto_ipg_api_key", "test-key")
     assert merge_available_ipgs(["ipg"]) == ["ipg", "crypto"]
     assert merge_available_ipgs(["ipg", "crypto"]) == ["ipg", "crypto"]
     assert merge_available_ipgs(None) == ["crypto"]
@@ -95,12 +98,8 @@ def test_checkout_url_uses_panel_when_crypto_available(
     monkeypatch.setattr(
         "apps.purchase.crypto.Settings.panel_url", "https://panel.uln.me"
     )
-    monkeypatch.setattr(
-        "apps.purchase.crypto.Settings.core_url", "https://saas.uln.me"
-    )
-    monkeypatch.setattr(
-        "apps.purchase.crypto.Settings.base_path", "/api/shop/v1"
-    )
+    monkeypatch.setattr("apps.purchase.crypto.Settings.core_url", "https://saas.uln.me")
+    monkeypatch.setattr("apps.purchase.crypto.Settings.base_path", "/api/shop/v1")
     purchase = MagicMock()
     purchase.uid = "buy-1"
     purchase.available_ipgs = ["ipg", "crypto"]

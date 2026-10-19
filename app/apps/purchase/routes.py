@@ -156,7 +156,8 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = Purchase(
             tenant_id=user.tenant_id,
             user_id=data.user_id or user.user_id,
-            meta_data=stamp_meta() or None,  # lets the payment callback resume this trace
+            meta_data=stamp_meta()
+            or None,  # lets the payment callback resume this trace
             **data.model_dump(exclude=["user_id"]),
         )  # type: ignore[missing-argument]
         await item.save()
@@ -198,7 +199,12 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = await self.model.get_by_uid(uid)
 
         if ipg is None:
-            ipg = (item.available_ipgs or ["ipg"])[0]
+            available_ipgs = merge_available_ipgs(item.available_ipgs)
+            if not available_ipgs:
+                raise BaseHTTPException(
+                    503, "payment_method_unavailable", "No payment method is available"
+                )
+            ipg = available_ipgs[0]
 
         phone = gateway_mobile(user.phone if user else None) or gateway_mobile(
             await fetch_user_phone(request, item.user_id)
