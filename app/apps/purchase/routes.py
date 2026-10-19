@@ -156,7 +156,8 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = Purchase(
             tenant_id=user.tenant_id,
             user_id=data.user_id or user.user_id,
-            meta_data=stamp_meta() or None,  # lets the payment callback resume this trace
+            meta_data=stamp_meta()
+            or None,  # lets the payment callback resume this trace
             **data.model_dump(exclude=["user_id"]),
         )  # type: ignore[missing-argument]
         await item.save()

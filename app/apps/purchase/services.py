@@ -105,9 +105,7 @@ async def start_purchase(
         phone=phone,
         idempotency_key=f"{purchase.uid}:{len(purchase.tries) + 1}",
     )
-    logging.info(
-        "IPGPaymentSchema: %s", ipg_schema.model_dump(exclude={"phone"})
-    )
+    logging.info("IPGPaymentSchema: %s", ipg_schema.model_dump(exclude={"phone"}))
 
     payment = await create_payment(tenant_id, ipg, ipg_schema)
     purchase.tries[payment.uid] = payment

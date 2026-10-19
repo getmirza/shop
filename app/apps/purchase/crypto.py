@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -45,9 +45,7 @@ def merge_available_ipgs(ipgs: list[str] | None) -> list[str]:
     merged = [
         item for item in (ipgs or []) if crypto_available or not is_crypto_ipg(item)
     ]
-    if crypto_available and CRYPTO_IPG_NAME not in {
-        item.lower() for item in merged
-    }:
+    if crypto_available and CRYPTO_IPG_NAME not in {item.lower() for item in merged}:
         merged.append(CRYPTO_IPG_NAME)
     if Settings.jibit_ipg_enabled and "jibit-ipg" not in {
         str(item).lower() for item in merged
@@ -228,7 +226,7 @@ async def quote_crypto_amount(
 
 
 @asynccontextmanager
-async def _crypto_client() -> AsyncIterator[httpx.AsyncClient]:
+async def _crypto_client() -> AsyncGenerator[httpx.AsyncClient]:
     if not is_crypto_configured():
         raise BaseHTTPException(
             503,
