@@ -142,12 +142,21 @@ async def test_crypto_only_purchase_has_no_default_payment_method(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     purchase = Purchase.model_construct(
-        uid="purchase-1", tenant_id="tenant-1", available_ipgs=["crypto"],
+        uid="purchase-1",
+        tenant_id="tenant-1",
+        available_ipgs=["crypto"],
     )
     router = PurchaseRouter()
-    monkeypatch.setattr(router, "get_user", AsyncMock(return_value=UserData(
-        tenant_id="tenant-1", scopes=["create:finance/ipg/payment"],
-    )))
+    monkeypatch.setattr(
+        router,
+        "get_user",
+        AsyncMock(
+            return_value=UserData(
+                tenant_id="tenant-1",
+                scopes=["create:finance/ipg/payment"],
+            )
+        ),
+    )
     monkeypatch.setattr(Purchase, "get_by_uid", AsyncMock(return_value=purchase))
     start = AsyncMock()
     monkeypatch.setattr("apps.purchase.routes.start_purchase", start)
@@ -157,7 +166,9 @@ async def test_crypto_only_purchase_has_no_default_payment_method(
     start.assert_not_awaited()
 
 
-def test_enabled_crypto_still_requires_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enabled_crypto_still_requires_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(Settings, "crypto_ipg_enabled", True)
     monkeypatch.setattr(Settings, "crypto_ipg_api_key", "")
     assert merge_available_ipgs(["crypto", "payping"]) == ["payping"]

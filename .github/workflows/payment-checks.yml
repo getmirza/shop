@@ -1,0 +1,30 @@
+name: Payment checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, feature/disable-crypto-payments]
+
+permissions:
+  contents: read
+
+jobs:
+  payment-checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install . pytest pytest-asyncio pytest-cov mongomock-motor ruff==0.16.1
+      - name: Lint and security rules
+        run: ruff check --no-fix apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
+      - name: Formatting
+        run: ruff format --check apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
+      - name: Checkout, gateway, settlement and exchange-rate regressions
+        run: |
+          mkdir -p logs
+          pytest tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py tests/test_fx.py -o addopts= -q
