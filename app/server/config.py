@@ -37,6 +37,11 @@ class Settings(config.Settings):
         "CRYPTO_IPG_URL", "https://getmirza.ir/api/crypto/v1"
     )
     crypto_ipg_api_key: str = os.getenv("CRYPTO_IPG_API_KEY", "")
+    crypto_ipg_enabled: bool = os.getenv("CRYPTO_IPG_ENABLED", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     jibit_ipg_enabled: bool = os.getenv("JIBIT_IPG_ENABLED", "false").lower() in {
         "1",
         "true",

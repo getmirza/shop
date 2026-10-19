@@ -35,9 +35,17 @@ def is_crypto_configured() -> bool:
     return bool(Settings.crypto_ipg_api_key)
 
 
+def require_crypto_enabled() -> None:
+    if not Settings.crypto_ipg_enabled:
+        raise BaseHTTPException(503, "crypto_disabled", "Crypto payments are disabled")
+
+
 def merge_available_ipgs(ipgs: list[str] | None) -> list[str]:
-    merged = list(ipgs or [])
-    if is_crypto_configured() and CRYPTO_IPG_NAME not in {
+    crypto_available = Settings.crypto_ipg_enabled and is_crypto_configured()
+    merged = [
+        item for item in (ipgs or []) if crypto_available or not is_crypto_ipg(item)
+    ]
+    if crypto_available and CRYPTO_IPG_NAME not in {
         item.lower() for item in merged
     }:
         merged.append(CRYPTO_IPG_NAME)
@@ -244,6 +252,7 @@ async def create_crypto_payment(
     purchase: object,
     network: str | None = None,
 ) -> PaymentSchema:
+    require_crypto_enabled()
     if not is_crypto_configured():
         raise BaseHTTPException(
             503,

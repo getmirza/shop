@@ -34,8 +34,9 @@ async def test_disabled_creation_does_not_contact_gateway(
 ) -> None:
     client = MagicMock()
     monkeypatch.setattr("apps.purchase.crypto.httpx.AsyncClient", client)
+    purchase = MagicMock(amount=Decimal(1), currency="USDT", uid="purchase-1")
     with pytest.raises(BaseHTTPException) as exc:
-        await create_crypto_payment(purchase=MagicMock(), network="TRON")
+        await create_crypto_payment(purchase=purchase, network="TRON")
     assert exc.value.status_code == 503
     assert exc.value.error_code == "crypto_disabled"
     client.assert_not_called()
@@ -50,6 +51,7 @@ async def test_direct_start_cannot_bypass_disabled_gateway(
     purchase.is_overdue.return_value = False
     purchase.status = PaymentStatus.INIT
     purchase.amount = amount
+    purchase.save = AsyncMock()
     create = AsyncMock()
     monkeypatch.setattr("apps.purchase.services.create_crypto_payment", create)
     with pytest.raises(BaseHTTPException) as exc:

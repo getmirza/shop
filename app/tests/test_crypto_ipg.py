@@ -20,6 +20,11 @@ from apps.purchase.crypto import (
 from utils.ipg import PaymentStatus
 
 
+@pytest.fixture(autouse=True)
+def enable_crypto_for_integration_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("apps.purchase.crypto.Settings.crypto_ipg_enabled", True)
+
+
 def test_is_crypto_ipg() -> None:
     assert is_crypto_ipg("crypto") is True
     assert is_crypto_ipg("CRYPTO") is True

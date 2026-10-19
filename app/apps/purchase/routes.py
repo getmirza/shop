@@ -198,7 +198,12 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = await self.model.get_by_uid(uid)
 
         if ipg is None:
-            ipg = (item.available_ipgs or ["ipg"])[0]
+            available_ipgs = merge_available_ipgs(item.available_ipgs)
+            if not available_ipgs:
+                raise BaseHTTPException(
+                    503, "payment_method_unavailable", "No payment method is available"
+                )
+            ipg = available_ipgs[0]
 
         phone = gateway_mobile(user.phone if user else None) or gateway_mobile(
             await fetch_user_phone(request, item.user_id)

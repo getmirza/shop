@@ -24,6 +24,11 @@ from utils.ipg import PaymentSchema, PaymentStatus
 from utils.wallets import get_wallets
 
 
+@pytest.fixture(autouse=True)
+def enable_crypto_for_integration_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("apps.purchase.crypto.Settings.crypto_ipg_enabled", True)
+
+
 def _open_purchase(**kwargs: object) -> Purchase:
     data = {
         "uid": "purchase-1",
