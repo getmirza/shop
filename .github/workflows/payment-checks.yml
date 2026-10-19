@@ -19,12 +19,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install . pytest pytest-asyncio pytest-cov mongomock-motor ruff==0.16.1
+      - name: Install locked dependencies
+        run: |
+          pip install uv
+          uv sync --locked --all-groups --no-install-project
       - name: Lint and security rules
-        run: ruff check --no-fix apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
+        run: uv run --no-sync ruff check --no-fix apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
       - name: Formatting
-        run: ruff format --check apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
+        run: uv run --no-sync ruff format --check apps/purchase/crypto.py apps/purchase/routes.py apps/purchase/services.py server/config.py tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py
       - name: Checkout, gateway, settlement and exchange-rate regressions
         run: |
           mkdir -p logs
-          pytest tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py tests/test_fx.py -o addopts= -q
+          uv run --no-sync pytest tests/test_crypto_disabled.py tests/test_crypto_ipg.py tests/test_purchase_crypto.py tests/test_fx.py -o addopts= -q
