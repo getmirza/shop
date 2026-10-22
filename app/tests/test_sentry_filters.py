@@ -177,3 +177,23 @@ def test_install_needs_an_active_client(monkeypatch: pytest.MonkeyPatch) -> None
     sentry_sdk.get_global_scope().set_client(None)
 
     assert sentry_filters.install_sentry_filters() is False
+
+
+async def test_service_lifespan_marks_startup_after_base_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server import server
+
+    seen: list[bool] = []
+    monkeypatch.setattr(sentry_filters, "_startup_complete", False)
+
+    @asynccontextmanager
+    async def base_lifespan(**_kwargs: object) -> AsyncGenerator[None]:
+        seen.append(sentry_filters._startup_complete)
+        yield
+
+    monkeypatch.setattr(server.app_factory, "lifespan", base_lifespan)
+
+    async with server.lifespan(server.app):
+        assert seen == [False]
+        assert sentry_filters._startup_complete

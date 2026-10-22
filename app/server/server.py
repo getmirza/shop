@@ -21,6 +21,7 @@ settings = config.Settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    """Run the base lifespan and record when startup has finished."""
     async with app_factory.lifespan(app=app, settings=settings):
         mark_lifespan_startup_complete()
         yield
