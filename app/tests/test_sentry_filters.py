@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager
 
 import pytest
@@ -41,6 +41,11 @@ def sentry_events(monkeypatch: pytest.MonkeyPatch) -> Generator[list[dict]]:
     events: list[dict] = []
     monkeypatch.setattr(sentry_filters, "_INSTALLED", False)
     monkeypatch.setattr(sentry_filters, "_startup_complete", False)
+    scope = sentry_sdk.get_global_scope()
+    previous_client = scope.client
+    # install_sentry_filters() adds to the process-wide scope: give each test
+    # its own processor list so the filter does not pile up across tests.
+    monkeypatch.setattr(scope, "_event_processors", list(scope._event_processors))
     sentry_sdk.init(
         dsn="https://public@sentry.invalid/1",
         transport=_CaptureTransport(events),
@@ -51,7 +56,7 @@ def sentry_events(monkeypatch: pytest.MonkeyPatch) -> Generator[list[dict]]:
     assert sentry_filters.install_sentry_filters()
     yield events
     sentry_sdk.get_client().close()
-    sentry_sdk.get_global_scope().set_client(None)
+    scope.set_client(previous_client)
 
 
 def _event_text(event: dict) -> str:
@@ -67,6 +72,7 @@ def _app(
     *,
     startup_gate: asyncio.Event | None = None,
     shutdown_error: Exception | None = None,
+    on_shutdown: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """App whose lifespan marks startup the same way server.server does."""
 
@@ -76,10 +82,19 @@ def _app(
             await startup_gate.wait()
         sentry_filters.mark_lifespan_startup_complete()
         yield  # ruff: ignore[fallible-context-manager]
+        if on_shutdown is not None:
+            await on_shutdown()
         if shutdown_error is not None:
             raise shutdown_error
 
     return FastAPI(lifespan=lifespan)
+
+
+async def _close_with_timeout() -> None:
+    # A datasource close bounded by asyncio.timeout(): the TimeoutError it
+    # raises is chained to the CancelledError the timeout used internally.
+    async with asyncio.timeout(0.01):
+        await asyncio.sleep(5)
 
 
 def _lifespan(app: FastAPI) -> LifespanOn:
@@ -158,6 +173,57 @@ async def test_lifespan_shutdown_error_is_reported(sentry_events: list[dict]) ->
     assert any("datasource close failed" in _event_text(e) for e in sentry_events)
 
 
+async def test_lifespan_shutdown_timeout_chained_to_cancel_is_reported(
+    sentry_events: list[dict], uvicorn_errors: list[logging.LogRecord]
+) -> None:
+    lifespan = _lifespan(_app(on_shutdown=_close_with_timeout))
+    await lifespan.startup()
+
+    await lifespan.shutdown()
+
+    assert lifespan.shutdown_failed
+    traceback_text = "\n".join(r.getMessage() for r in uvicorn_errors)
+    assert "CancelledError" in traceback_text
+    assert "TimeoutError" in traceback_text
+    assert any("TimeoutError" in _event_text(e) for e in sentry_events)
+
+
+@pytest.mark.parametrize(
+    ("last_line", "dropped"),
+    [
+        ("asyncio.exceptions.CancelledError", True),
+        ("asyncio.exceptions.CancelledError: Cancelled by cancel scope 7f3a", True),
+        ("TimeoutError", False),
+        ("RuntimeError: CancelledError while closing", False),
+    ],
+)
+def test_only_a_raised_cancel_counts_as_shutdown_noise(
+    monkeypatch: pytest.MonkeyPatch, last_line: str, dropped: bool
+) -> None:
+    monkeypatch.setattr(sentry_filters, "_startup_complete", True)
+    text = (
+        "Traceback (most recent call last):\n"
+        '  File "/app/server/server.py", line 1, in lifespan\n'
+        "asyncio.exceptions.CancelledError\n\n"
+        "During handling of the above exception, another exception occurred:\n\n"
+        f"Traceback (most recent call last):\n{last_line}\n"
+    )
+    record = logging.LogRecord(
+        "uvicorn.error",
+        logging.ERROR,
+        "/venv/lib/python3.13/site-packages/uvicorn/lifespan/on.py",
+        1,
+        text,
+        None,
+        None,
+    )
+    event = {"logentry": {"message": text, "formatted": text}}
+
+    kept = sentry_filters.drop_lifespan_shutdown_event(event, {"log_record": record})
+
+    assert (kept is None) is dropped
+
+
 def test_request_cancel_after_startup_is_reported(
     sentry_events: list[dict],
 ) -> None:
@@ -174,9 +240,13 @@ def test_request_cancel_after_startup_is_reported(
 
 def test_install_needs_an_active_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sentry_filters, "_INSTALLED", False)
-    sentry_sdk.get_global_scope().set_client(None)
-
-    assert sentry_filters.install_sentry_filters() is False
+    scope = sentry_sdk.get_global_scope()
+    previous_client = scope.client
+    scope.set_client(None)
+    try:
+        assert sentry_filters.install_sentry_filters() is False
+    finally:
+        scope.set_client(previous_client)
 
 
 async def test_service_lifespan_marks_startup_after_base_startup(
