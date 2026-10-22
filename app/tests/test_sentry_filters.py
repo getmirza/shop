@@ -75,7 +75,7 @@ def _app(
         if startup_gate is not None:
             await startup_gate.wait()
         sentry_filters.mark_lifespan_startup_complete()
-        yield
+        yield  # ruff: ignore[fallible-context-manager]
         if shutdown_error is not None:
             raise shutdown_error
 
@@ -86,13 +86,21 @@ def _lifespan(app: FastAPI) -> LifespanOn:
     return LifespanOn(uvicorn.Config(app, lifespan="on", log_config=None))
 
 
-@pytest.fixture
-def uvicorn_errors() -> Generator[list[logging.LogRecord]]:
-    """Collect uvicorn.error records (uvicorn's log config may stop propagation)."""
+@pytest.fixture(autouse=True)
+def uvicorn_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[list[logging.LogRecord]]:
+    """
+    Collect uvicorn.error records.
+
+    Settings.config_logger() disables loggers that already exist and uvicorn's
+    own log config re-enables them; main.py runs both, so do the same here.
+    """
     records: list[logging.LogRecord] = []
     handler = logging.Handler(level=logging.ERROR)
     handler.emit = records.append
     logger = logging.getLogger("uvicorn.error")
+    monkeypatch.setattr(logger, "disabled", False)
     logger.addHandler(handler)
     yield records
     logger.removeHandler(handler)
@@ -150,18 +158,15 @@ async def test_lifespan_shutdown_error_is_reported(sentry_events: list[dict]) ->
     assert any("datasource close failed" in _event_text(e) for e in sentry_events)
 
 
-async def test_request_cancel_after_startup_is_reported(
+def test_request_cancel_after_startup_is_reported(
     sentry_events: list[dict],
 ) -> None:
     sentry_filters.mark_lifespan_startup_complete()
 
     # uvicorn logs this when the graceful timeout cancels a running request.
-    try:
-        raise asyncio.CancelledError
-    except asyncio.CancelledError as exc:
-        logging.getLogger("uvicorn.error").error(
-            "Exception in ASGI application\n", exc_info=exc
-        )
+    logging.getLogger("uvicorn.error").error(
+        "Exception in ASGI application\n", exc_info=asyncio.CancelledError()
+    )
 
     assert len(sentry_events) == 1
     assert "CancelledError" in _event_text(sentry_events[0])

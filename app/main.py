@@ -37,6 +37,10 @@ def graceful_shutdown_seconds() -> float:
     return seconds
 
 
+def _log_stop_signal(sig: int) -> None:
+    logging.info("Received stop signal %d. Initiating graceful shutdown...", sig)
+
+
 class GracefulServer(uvicorn.Server):
     """Uvicorn server that logs the stop signal before it starts draining."""
 
@@ -46,11 +50,7 @@ class GracefulServer(uvicorn.Server):
             # writing to the log stream here (re-entrant write on stderr).
             # Without a running loop there is nothing left to drain or log.
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().call_soon_threadsafe(
-                    logging.info,
-                    "Received stop signal %d. Initiating graceful shutdown...",
-                    sig,
-                )
+                asyncio.get_running_loop().call_soon_threadsafe(_log_stop_signal, sig)
         super().handle_exit(sig, frame)
 
 

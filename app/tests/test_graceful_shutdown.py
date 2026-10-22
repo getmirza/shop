@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import signal
 import socket
-import subprocess
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 import textwrap
 import time
@@ -154,7 +154,7 @@ def test_build_config_sets_graceful_timeout(monkeypatch: pytest.MonkeyPatch) -> 
 
     config = main.build_config("main:app")
 
-    assert config.timeout_graceful_shutdown == 12.5
+    assert config.timeout_graceful_shutdown == pytest.approx(12.5)
     assert config.port == 8000
     assert config.host == "0.0.0.0"  # ruff: ignore[hardcoded-bind-all-interfaces]
 
