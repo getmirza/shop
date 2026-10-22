@@ -1,4 +1,7 @@
-from fastapi import APIRouter
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, FastAPI
 from fastapi_mongo_base.core import app_factory
 
 from apps.basket.routes import router as basket_router
@@ -8,11 +11,24 @@ from apps.purchase.routes import router as purchase_router
 from apps.rewards.routes import router as rewards_router
 from apps.tenant.routes import router as tenant_router
 from apps.voucher.routes import router as voucher_router
+from utils.sentry_filters import install_sentry_filters, mark_lifespan_startup_complete
 from utils.tracing import install_tracing
 
 from . import config
 
-app = app_factory.create_app(settings=config.Settings())
+settings = config.Settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    async with app_factory.lifespan(app=app, settings=settings):
+        mark_lifespan_startup_complete()
+        yield
+
+
+# create_app initialises Sentry; the filters attach to that client.
+app = app_factory.create_app(settings=settings, lifespan_func=lifespan)
+install_sentry_filters()
 install_tracing(app)
 server_router = APIRouter()
 
