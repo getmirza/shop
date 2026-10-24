@@ -1442,3 +1442,21 @@ async def test_two_paid_attempts_are_both_verified_but_only_one_is_counted(
     assert after.reconcile_state == "manual_review" or any(
         "duplicate" in str(e.get("reason")) for e in after.transitions
     )
+
+
+@pytest.mark.asyncio
+async def test_verified_success_settles_despite_a_review_flag(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try_uid = await make_purchase(age_minutes=15)
+    gateway.answers[try_uid] = paid() | {"review_required": True}
+
+    result = await settlement.settle_purchase(purchase, source="reconciler")
+
+    assert result.status == PaymentStatus.SUCCESS
+    assert result.reconcile_state is None
+    assert result.delivery_status == "delivered"

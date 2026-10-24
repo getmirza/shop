@@ -356,7 +356,9 @@ async def apply_gateway_answers(purchase: Purchase, *, source: str) -> Purchase:
     winner = successful_try(purchase)
     for trial in trials:
         answer = await ask_gateway(trial, active=active and winner is None)
-        if answer.review_required:
+        if answer.review_required and answer.status != PaymentStatus.SUCCESS:
+            # A verified success always settles (with the amount check
+            # below): a stale or forged review flag must not block a payment.
             await flag_for_review(
                 purchase,
                 f"gateway_review:{answer.failure_code or answer.failure_reason}",
