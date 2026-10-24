@@ -80,9 +80,17 @@ async def _fake_save(self: Purchase, *args: object, **kwargs: object) -> Purchas
     return self
 
 
+async def _stored_purchase(**kwargs: object) -> Purchase:
+    """A real stored purchase: starting one updates it atomically in the DB."""
+    built = _open_purchase(**kwargs)
+    await Purchase.get_pymongo_collection().delete_many({"uid": built.uid})
+    data = built.model_dump(exclude={"id", "revision_id"})
+    return await Purchase(**data).save()
+
+
 @pytest.mark.asyncio
 async def test_start_purchase_marks_overdue_purchase_failed() -> None:
-    purchase = _open_purchase(
+    purchase = await _stored_purchase(
         created_at=datetime.now(UTC) - timedelta(hours=2),
     )
 
@@ -100,7 +108,7 @@ async def test_start_purchase_marks_overdue_purchase_failed() -> None:
 
 @pytest.mark.asyncio
 async def test_start_purchase_crypto_stores_try_and_returns_panel_url() -> None:
-    purchase = _open_purchase()
+    purchase = await _stored_purchase()
     crypto_payment = PaymentSchema(
         uid="pay_1",
         ipg=CRYPTO_IPG_NAME,
@@ -157,7 +165,7 @@ async def test_start_purchase_rejects_unknown_crypto_network() -> None:
 async def test_start_purchase_returns_public_provider_checkout_url(
     ipg: str,
 ) -> None:
-    purchase = _open_purchase(available_ipgs=[ipg])
+    purchase = await _stored_purchase(available_ipgs=[ipg])
     payment = PaymentSchema(
         uid="provider-payment-1",
         ipg=ipg,
@@ -199,7 +207,7 @@ async def test_purchase_start_calls_ipg_service_and_returns_public_checkout_link
     internal_url: str,
     provider_amount: int,
 ) -> None:
-    purchase = _open_purchase(available_ipgs=[provider])
+    purchase = await _stored_purchase(available_ipgs=[provider])
     requests: list[httpx.Request] = []
     token_scopes: list[str] = []
 

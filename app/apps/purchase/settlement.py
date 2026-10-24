@@ -16,20 +16,21 @@ crash or an Accounting outage between steps never loses or repeats work.
 Crypto purchases keep their existing path and are not handled here.
 """
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
+from beanie.odm.utils.encoder import Encoder
 from pymongo import ReturnDocument
 
 from apps.purchase.crypto import is_crypto_ipg
 from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.accounting import AccountingClient
+from utils.currency import Currency
 from utils.ipg import (
     PaymentSchema,
     PaymentStatus,
@@ -40,10 +41,19 @@ from utils.tracing import get_trace_id
 
 from .models import Purchase
 
+if TYPE_CHECKING:
+    from apps.basket.models import Basket
+
 logger = logging.getLogger("shop.settlement")
 
 SOURCE_CALLBACK = "callback"
 SOURCE_RECONCILER = "reconciler"
+# One later passive re-read of a failed purchase (a late success whose
+# redirect back to Shop was lost).
+SOURCE_LATE_RECHECK = "late_recheck"
+RECHECK_SOURCES = frozenset({SOURCE_CALLBACK, SOURCE_LATE_RECHECK})
+# Marks a second paid attempt of an already paid purchase (to be refunded).
+DUPLICATE_PAYMENT = "duplicate_payment_needs_refund"
 # Gateways whose adapter offers an internal ``POST /payments/{uid}/reconcile``.
 RECONCILABLE_IPGS = frozenset({"zibal", "payping"})
 OPEN_STATUSES = [PaymentStatus.INIT.value, PaymentStatus.PENDING.value]
@@ -191,6 +201,65 @@ async def transition_try(
     return True
 
 
+async def attach_attempt(purchase: Purchase, payment: PaymentSchema) -> bool:
+    """
+    Add a new payment attempt to an open purchase, atomically.
+
+    Never a full-document save: the purchase may have been settled while the
+    gateway was creating the payment, and a stale copy written back would
+    revert it. Returns False (nothing written) when the purchase is no
+    longer open.
+    """
+    entry = audit_entry(
+        str(purchase.status),
+        PaymentStatus.PENDING.value,
+        reason=f"attempt_started:{payment.ipg}",
+        source="start",
+        try_uid=payment.uid,
+    )
+    updated = await Purchase.get_pymongo_collection().find_one_and_update(
+        {"_id": purchase.id, "status": {"$in": OPEN_STATUSES}},
+        {
+            "$set": {
+                f"tries.{payment.uid}": Encoder().encode(payment.model_dump()),
+                "status": PaymentStatus.PENDING.value,
+                "updated_at": entry["at"],
+            },
+            "$push": {"transitions": entry},
+        },
+    )
+    if updated is None:
+        logger.warning(
+            "attempt not attached, purchase no longer open purchase=%s try=%s",
+            purchase.uid,
+            payment.uid,
+        )
+        return False
+    purchase.tries[payment.uid] = payment
+    purchase.status = PaymentStatus.PENDING
+    return True
+
+
+async def fail_overdue_at_start(purchase: Purchase) -> None:
+    """
+    Fail an overdue purchase whose payer tries to pay again.
+
+    Only when no attempt is still open: an open attempt may have been paid
+    and is settled (or expired) by the reconciler instead.
+    """
+    if any(trial.status.is_open() for trial in purchase.tries.values()):
+        return
+    if await transition_purchase(
+        purchase,
+        OPEN_STATUSES,
+        PaymentStatus.FAILED,
+        reason="overdue",
+        source="start",
+        extra={"failure_reason": "overdue"},
+    ):
+        purchase.status = PaymentStatus.FAILED
+
+
 @dataclass(frozen=True)
 class GatewayAnswer:
     """What a gateway adapter reported for one attempt (``None``: no answer)."""
@@ -200,6 +269,9 @@ class GatewayAnswer:
     failure_reason: str | None = None
     failure_code: str | None = None
     error: str | None = None
+    # The adapter cannot settle this attempt on its own (e.g. PayPing rejected
+    # verify after a paid callback): a human must look now.
+    review_required: bool = False
 
 
 async def ask_gateway(trial: PaymentSchema, *, active: bool) -> GatewayAnswer:
@@ -244,6 +316,7 @@ async def ask_gateway(trial: PaymentSchema, *, active: bool) -> GatewayAnswer:
         failure_code=(
             str(body["failure_code"]) if body.get("failure_code") is not None else None
         ),
+        review_required=bool(body.get("review_required")),
     )
 
 
@@ -261,19 +334,35 @@ def amount_matches(
 
 
 async def apply_gateway_answers(purchase: Purchase, *, source: str) -> Purchase:
-    """Ask every open attempt's gateway and record successes and failures."""
+    """
+    Ask the attempts' gateways and record successes and failures.
+
+    Attempts are asked one at a time. Once one attempt is paid, the others are
+    only read, never verified: verifying captures the money, and a second
+    capture would charge the payer twice (an unverified payment is returned
+    to the payer by the bank). An attempt the adapter already captured anyway
+    (the payer came back from it) is recorded as a duplicate to refund.
+    """
     active = source == SOURCE_RECONCILER
-    # On the payer's return a failed attempt is asked again too: the adapter
-    # may have verified a late but genuine payment, which must never be lost.
-    recheck = {PaymentStatus.FAILED} if source == SOURCE_CALLBACK else set()
+    # On the payer's return (and once more later) a failed attempt is asked
+    # again: the adapter may have verified a late but genuine payment.
+    recheck = {PaymentStatus.FAILED} if source in RECHECK_SOURCES else set()
     trials = [
         trial
         for trial in purchase.tries.values()
         if (trial.status.is_open() or trial.status in recheck)
         and not is_crypto_ipg(trial.ipg)
     ]
-    answers = await asyncio.gather(*[ask_gateway(t, active=active) for t in trials])
-    for trial, answer in zip(trials, answers, strict=True):
+    winner = successful_try(purchase)
+    for trial in trials:
+        answer = await ask_gateway(trial, active=active and winner is None)
+        if answer.review_required:
+            await flag_for_review(
+                purchase,
+                f"gateway_review:{answer.failure_code or answer.failure_reason}",
+                source=source,
+            )
+            continue
         if answer.status == PaymentStatus.SUCCESS:
             if not amount_matches(purchase, trial, answer):
                 logger.error(
@@ -287,6 +376,9 @@ async def apply_gateway_answers(purchase: Purchase, *, source: str) -> Purchase:
                 )
                 await flag_for_review(purchase, "amount_mismatch", source=source)
                 continue
+            if winner is not None and winner.uid != trial.uid:
+                await record_duplicate(purchase, trial, source=source)
+                continue
             await transition_try(
                 purchase,
                 trial.uid,
@@ -295,6 +387,8 @@ async def apply_gateway_answers(purchase: Purchase, *, source: str) -> Purchase:
                 reason="gateway_verified",
                 source=source,
             )
+            purchase = await reload(purchase)
+            winner = successful_try(purchase)
         elif answer.status == PaymentStatus.FAILED:
             await transition_try(
                 purchase,
@@ -330,11 +424,67 @@ async def flag_for_review(purchase: Purchase, reason: str, *, source: str) -> No
         )
 
 
+def paid_tries(purchase: Purchase) -> list[PaymentSchema]:
+    """Paid non-crypto attempts not yet marked duplicate, earliest first."""
+    paid = [
+        trial
+        for trial in purchase.tries.values()
+        if trial.status == PaymentStatus.SUCCESS
+        and not is_crypto_ipg(trial.ipg)
+        and trial.failure_reason != DUPLICATE_PAYMENT
+    ]
+    epoch = datetime.min.replace(tzinfo=UTC)
+    return sorted(paid, key=lambda t: (as_utc(t.verified_at) or epoch, t.uid))
+
+
 def successful_try(purchase: Purchase) -> PaymentSchema | None:
-    for trial in purchase.tries.values():
-        if trial.status == PaymentStatus.SUCCESS and not is_crypto_ipg(trial.ipg):
-            return trial
-    return None
+    """The one attempt that pays for the purchase (stable across calls)."""
+    paid = paid_tries(purchase)
+    return paid[0] if paid else None
+
+
+async def record_duplicate(
+    purchase: Purchase, trial: PaymentSchema, *, source: str
+) -> None:
+    """A second captured payment: record it for a refund and flag the purchase."""
+    entry = audit_entry(
+        str(trial.status),
+        PaymentStatus.SUCCESS.value,
+        reason=DUPLICATE_PAYMENT,
+        source=source,
+        try_uid=trial.uid,
+    )
+    field = f"tries.{trial.uid}"
+    updated = await Purchase.get_pymongo_collection().find_one_and_update(
+        {"_id": purchase.id, f"{field}.failure_reason": {"$ne": DUPLICATE_PAYMENT}},
+        {
+            "$set": {
+                f"{field}.status": PaymentStatus.SUCCESS.value,
+                f"{field}.failure_reason": DUPLICATE_PAYMENT,
+                f"{field}.verified_at": entry["at"],
+                "updated_at": entry["at"],
+            },
+            "$inc": {"duplicate_payment_count": 1},
+            "$push": {"transitions": entry},
+        },
+    )
+    if updated is not None:
+        logger.error(
+            "duplicate payment captured, refund needed purchase=%s try=%s ipg=%s "
+            "amount=%s",
+            purchase.uid,
+            trial.uid,
+            trial.ipg,
+            purchase.amount,
+        )
+    await flag_for_review(purchase, "duplicate_payment", source=source)
+
+
+async def mark_extra_paid_tries(purchase: Purchase, *, source: str) -> Purchase:
+    """Concurrent callers may each record a paid attempt: keep one, flag the rest."""
+    for extra in paid_tries(purchase)[1:]:
+        await record_duplicate(purchase, extra, source=source)
+    return await reload(purchase)
 
 
 async def mark_paid(purchase: Purchase, trial: PaymentSchema, *, source: str) -> bool:
@@ -360,10 +510,24 @@ async def settle_purchase(purchase: Purchase, *, source: str) -> Purchase:
     Shared by the payment callback and the reconciler. Safe to run any number
     of times, concurrently.
     """
-    if purchase.status.is_open() or purchase.status == PaymentStatus.FAILED:
+    if str(purchase.currency) != Currency.IRR.value:
+        # Zibal and PayPing charge rials; any other currency would make the
+        # ledger record money the gateway never received.
+        await flag_for_review(purchase, "unsupported_currency", source=source)
+        return await reload(purchase)
+    has_open_tries = any(
+        trial.status.is_open() and not is_crypto_ipg(trial.ipg)
+        for trial in purchase.tries.values()
+    )
+    if (
+        purchase.status.is_open()
+        or purchase.status == PaymentStatus.FAILED
+        or (purchase.status == PaymentStatus.SUCCESS and has_open_tries)
+    ):
         purchase = await apply_gateway_answers(purchase, source=source)
+        purchase = await mark_extra_paid_tries(purchase, source=source)
         trial = successful_try(purchase)
-        if trial is not None:
+        if trial is not None and purchase.status != PaymentStatus.SUCCESS:
             await mark_paid(purchase, trial, source=source)
             purchase = await reload(purchase)
         elif purchase.status.is_open():
@@ -577,6 +741,22 @@ async def mark_delivered(purchase: Purchase, *, source: str, reason: str) -> Non
     )
 
 
+def basket_mismatch(basket: "Basket", purchase: Purchase) -> str | None:
+    """
+    Why ``purchase`` may not deliver ``basket`` (None when it may).
+
+    The basket must name this purchase as its payment (set by checkout, not by
+    the client), and the purchase must charge exactly the basket's price.
+    """
+    if basket.purchase_id != purchase.uid:
+        return "basket_not_paid_by_this_purchase"
+    if Decimal(basket.amount) != Decimal(purchase.amount) or str(
+        basket.currency
+    ) != str(purchase.currency):
+        return "basket_amount_mismatch"
+    return None
+
+
 async def deliver(purchase: Purchase, *, source: str) -> bool:
     """Deliver the purchased basket once; True once it is delivered."""
     from apps.basket import services as basket_services
@@ -595,6 +775,18 @@ async def deliver(purchase: Purchase, *, source: str) -> bool:
             purchase.basket_id,
         )
         await _set_delivery(purchase, {"delivery_error": "basket_not_found"})
+        return False
+    mismatch = basket_mismatch(basket, purchase)
+    if mismatch:
+        # Never deliver a basket this purchase did not pay for in full.
+        logger.error(
+            "delivery refused purchase=%s basket=%s reason=%s",
+            purchase.uid,
+            basket.uid,
+            mismatch,
+        )
+        await _set_delivery(purchase, {"delivery_error": mismatch})
+        await flag_for_review(purchase, mismatch, source=source)
         return False
     try:
         if basket.status != BasketStatusEnum.paid:

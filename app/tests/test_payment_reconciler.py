@@ -17,12 +17,15 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
+from usso import UserData
 
 from apps.basket import services as basket_services
 from apps.basket.models import Basket
 from apps.basket.schemas import BasketItemSchema, BasketStatusEnum
 from apps.purchase import reconciler, services, settlement
+from apps.purchase import routes as purchase_routes
 from apps.purchase.models import Purchase
+from apps.purchase.routes import PurchaseRouter
 from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.ipg import PaymentSchema, PaymentStatus
@@ -1008,3 +1011,434 @@ async def test_start_rejects_an_amount_other_than_the_purchase_amount(
     assert result["status"] is False
     assert result["error"] == "invalid_amount"
     assert (await stored(purchase)).tries == {}
+
+
+# ------------------------------------------------- review follow-ups
+
+
+@pytest.mark.asyncio
+async def test_basket_of_another_price_is_never_delivered(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try_uid = await make_purchase()
+    # The basket was repriced after checkout: it no longer matches.
+    await Basket.get_pymongo_collection().update_one(
+        {"uid": purchase.basket_id}, {"$set": {"items.item-1.unit_price": "2600000"}}
+    )
+    gateway.answers[try_uid] = paid()
+
+    result = await settlement.settle_purchase(purchase, source="callback")
+
+    assert result.status == PaymentStatus.SUCCESS
+    assert result.delivery_status == "pending"
+    assert result.delivery_error == "basket_amount_mismatch"
+    assert result.reconcile_state == "manual_review"
+    assert saas.requests == []
+
+
+@pytest.mark.asyncio
+async def test_non_rial_purchase_is_never_settled_by_a_card_gateway(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try_uid = await make_purchase(basket=False, currency="USD")
+    gateway.answers[try_uid] = paid()
+
+    result = await settlement.settle_purchase(purchase, source="reconciler")
+    started = await services.start_purchase(
+        await stored(purchase), purchase.tenant_id, "zibal"
+    )
+
+    assert result.status == PaymentStatus.PENDING
+    assert result.reconcile_state == "manual_review"
+    assert accounting.posts == []
+    assert started["error"] == "unsupported_currency"
+
+
+@pytest.mark.asyncio
+async def test_overdue_start_keeps_a_purchase_with_an_open_attempt(
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, _ = await make_purchase(age_minutes=90)
+    unstarted, _ = await make_purchase(
+        age_minutes=90, status=PaymentStatus.INIT, try_status=None
+    )
+
+    first = await services.start_purchase(purchase, purchase.tenant_id, "zibal")
+    second = await services.start_purchase(unstarted, unstarted.tenant_id, "zibal")
+
+    assert first["error"] == second["error"] == "purchase_overdue"
+    # The open attempt may be paid: the reconciler decides, not the start.
+    assert (await stored(purchase)).status == PaymentStatus.PENDING
+    assert (await stored(unstarted)).status == PaymentStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_concurrently_recorded_paid_attempts_keep_one(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try1 = await make_purchase()
+    try2 = str(uuid.uuid4())
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id},
+        {
+            "$set": {
+                f"tries.{try1}.status": "SUCCESS",
+                f"tries.{try2}": PaymentSchema(
+                    uid=try2, ipg="zibal", status=PaymentStatus.SUCCESS
+                ).model_dump(),
+            }
+        },
+    )
+
+    result = await settlement.settle_purchase(await stored(purchase), source="callback")
+
+    assert result.status == PaymentStatus.SUCCESS
+    assert result.duplicate_payment_count == 1
+    assert result.reconcile_state == "manual_review"
+    assert accounting.ledger_entries == 1
+    duplicates = [
+        t
+        for t in result.tries.values()
+        if t.failure_reason == settlement.DUPLICATE_PAYMENT
+    ]
+    assert len(duplicates) == 1
+    assert accounting.posts[0]["meta_data"]["payment_id"] != duplicates[0].uid
+
+
+@pytest.mark.asyncio
+async def test_second_attempt_captured_after_success_is_flagged_for_refund(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try1 = await make_purchase()
+    gateway.answers[try1] = paid()
+    await settlement.settle_purchase(purchase, source="callback")
+    # The payer paid a second attempt and came back from it.
+    try2 = str(uuid.uuid4())
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id},
+        {
+            "$set": {
+                f"tries.{try2}": PaymentSchema(
+                    uid=try2, ipg="zibal", status=PaymentStatus.PENDING
+                ).model_dump()
+            }
+        },
+    )
+    gateway.answers[try2] = paid()
+    gateway.requests.clear()
+
+    result = await settlement.settle_purchase(
+        await stored(purchase), source="reconciler"
+    )
+
+    assert [m for m, _ in gateway.requests] == ["GET"]  # read, never verified
+    assert result.duplicate_payment_count == 1
+    assert accounting.ledger_entries == 1
+    assert len(saas.enrollments) == 1
+    await reconciler.run_once()
+    assert reconciler.state.duplicate_payments == 1
+
+
+@pytest.mark.asyncio
+async def test_open_attempt_after_success_is_not_verified(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try1 = await make_purchase()
+    gateway.answers[try1] = paid()
+    await settlement.settle_purchase(purchase, source="callback")
+    try2 = str(uuid.uuid4())
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id},
+        {
+            "$set": {
+                f"tries.{try2}": PaymentSchema(
+                    uid=try2, ipg="zibal", status=PaymentStatus.PENDING
+                ).model_dump()
+            }
+        },
+    )
+    gateway.answers[try2] = {"status": "PENDING", "amount": 50000}
+    gateway.requests.clear()
+
+    result = await settlement.settle_purchase(
+        await stored(purchase), source="reconciler"
+    )
+
+    assert gateway.requests == [("GET", f"{ZIBAL}/{try2}")]
+    assert result.duplicate_payment_count == 0
+
+
+@pytest.mark.asyncio
+async def test_paid_purchase_stuck_on_the_ledger_is_flagged_after_an_hour(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try_uid = await make_purchase()
+    gateway.answers[try_uid] = paid()
+    accounting.fail_next = 100
+    await settlement.settle_purchase(purchase, source="callback")
+    old = datetime.now(UTC) - timedelta(hours=2)
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id}, {"$set": {"verified_at": old, "updated_at": old}}
+    )
+
+    counts = await reconciler.run_once()
+
+    result = await stored(purchase)
+    assert counts["paid_incomplete"] == 1
+    # Customer first: delivered although the ledger could not be posted.
+    assert result.delivery_status == "delivered"
+    assert result.ledger_status == "pending"
+    assert result.reconcile_state == "manual_review"
+    assert result.transitions[-1]["reason"] == "ledger_stuck"
+    assert reconciler.state.paid_stuck == 1
+    assert "shop_paid_stuck 1" in reconciler.metrics_text()
+
+
+@pytest.mark.asyncio
+async def test_recent_failure_is_rechecked_once_for_a_late_success(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    purchase, try_uid = await make_purchase(
+        age_minutes=4 * 60,
+        status=PaymentStatus.FAILED,
+        try_status=PaymentStatus.FAILED,
+    )
+    # The adapter verified a late payment, but its redirect to Shop was lost.
+    gateway.answers[try_uid] = paid()
+
+    counts = await reconciler.run_once()
+    gateway.requests.clear()
+    again = await reconciler.run_once()
+
+    result = await stored(purchase)
+    assert counts["late_success"] == 1
+    assert result.status == PaymentStatus.SUCCESS
+    assert result.delivery_status == "delivered"
+    assert result.late_recheck_at is not None
+    assert gateway.requests == []
+    assert "late_success" not in again
+
+
+@pytest.mark.asyncio
+async def test_failed_purchase_rechecked_once_only(
+    gateway: FakeGateway, make_purchase: Callable[..., Any]
+) -> None:
+    _, try_uid = await make_purchase(
+        age_minutes=4 * 60,
+        status=PaymentStatus.FAILED,
+        try_status=PaymentStatus.FAILED,
+    )
+    gateway.answers[try_uid] = {"status": "FAILED", "amount": 50000}
+
+    first = await reconciler.run_once()
+    second = await reconciler.run_once()
+
+    assert first["late_recheck_failed"] == 1
+    assert "late_recheck_failed" not in second
+    assert gateway.requests == [("GET", f"{ZIBAL}/{try_uid}")]
+
+
+@pytest.mark.asyncio
+async def test_adapter_review_request_flags_immediately(
+    gateway: FakeGateway, make_purchase: Callable[..., Any]
+) -> None:
+    purchase, try_uid = await make_purchase(age_minutes=15)
+    gateway.answers[try_uid] = {
+        "status": "PENDING",
+        "amount": 50000,
+        "review_required": True,
+        "failure_code": "verify_rejected",
+    }
+
+    await reconciler.run_once()
+
+    result = await stored(purchase)
+    assert result.reconcile_state == "manual_review"
+    assert result.status == PaymentStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_free_purchases_are_left_to_their_verify(gateway: FakeGateway) -> None:
+    free = Purchase.model_construct(
+        uid="free-1",
+        amount=Decimal(0),
+        status=PaymentStatus.INIT,
+        tries={},
+        created_at=datetime.now(UTC) - timedelta(hours=2),
+    )
+    assert await reconciler.reconcile_open_purchase(free) == "skipped_free"
+    assert gateway.requests == []
+
+
+# ------------------------------------- adversarial review repros
+
+
+@pytest.mark.asyncio
+async def test_own_cheap_purchase_pointing_at_a_basket_does_not_deliver_it(
+    client: httpx.AsyncClient,
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    tenant: Tenant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A buyer creates their own 10,000 IRR purchase naming their 2,600,000 basket."""
+    real_purchase = str(uuid.uuid4())  # the basket's real (unpaid) purchase
+    item = BasketItemSchema(
+        uid="item-1",
+        name="big coin package",
+        unit_price=Decimal(2600000),
+        bundles=[{"asset": "coin", "quota": "5000"}],
+    )
+    basket = await Basket(
+        tenant_id=tenant.tenant_id,
+        user_id="buyer-1",
+        purchase_id=real_purchase,
+        callback_url="https://t.me/mirzabenevisbot",
+        status=BasketStatusEnum.locked,
+        items={"item-1": item},
+    ).save()
+
+    # An ordinary logged-in end user: no scopes, only owner rights on itself.
+    async def end_user(self: object, request: object, **kwargs: object) -> UserData:
+        await asyncio.sleep(0)
+        return UserData(sub="buyer-1", tenant_id=tenant.tenant_id, scopes=[])
+
+    monkeypatch.setattr(PurchaseRouter, "get_user", end_user)
+    # The app's router instance may carry an instance-level get_user left by
+    # other tests' monkeypatch restores (it shadows the class patch): patch it.
+
+    for route in purchase_routes.router.routes:
+        owner = getattr(route.endpoint, "__self__", None)
+        if owner is not None:
+            monkeypatch.setattr(owner, "get_user", types.MethodType(end_user, owner))
+    created = await client.post(
+        "/purchases",
+        json={
+            "user_id": "buyer-1",
+            "wallet_id": "buyer-wallet",
+            "basket_id": basket.uid,
+            "amount": "10000",
+            "description": "cheap",
+            "callback_url": "https://example.com/done",
+        },
+    )
+    assert created.status_code in {200, 201}, created.text
+    cheap = await Purchase.find_one({"uid": created.json()["uid"]})
+    # The buyer starts and pays it (10,000 IRR) at Zibal like any purchase.
+    try_uid = str(uuid.uuid4())
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": cheap.id},
+        {
+            "$set": {
+                "status": "PENDING",
+                f"tries.{try_uid}": PaymentSchema(
+                    uid=try_uid, ipg="zibal", status=PaymentStatus.PENDING
+                ).model_dump(),
+            }
+        },
+    )
+    gateway.answers[try_uid] = paid(Decimal(10000))
+
+    await client.get(f"/purchases/{cheap.uid}/verify")
+
+    after = await stored(cheap)
+    basket_after = await Basket.find_one({"uid": basket.uid})
+    assert saas.enrollments == {}, "a 2,600,000 IRR basket was enrolled for 10,000"
+    assert basket_after.status != BasketStatusEnum.paid
+    assert after.delivery_status != "delivered"
+
+
+@pytest.mark.asyncio
+async def test_retrying_start_while_the_reconciler_settles_keeps_success(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Payer paid try 1 but never returned; 12 min later presses "pay" again."""
+    purchase, try1 = await make_purchase(age_minutes=12)
+    gateway.answers[try1] = paid()
+    loaded = await stored(purchase)  # what the start route loaded
+
+    async def zibal_request(tenant_id: str, ipg: str, schema: object) -> PaymentSchema:
+        # Zibal /request takes a moment; the reconciler pass runs meanwhile.
+        await reconciler.run_once()
+        assert (await stored(purchase)).status == PaymentStatus.SUCCESS
+        return PaymentSchema(uid="try-2", ipg="zibal", status=PaymentStatus.PENDING)
+
+    monkeypatch.setattr(services, "create_payment", zibal_request)
+    started = await services.start_purchase(loaded, loaded.tenant_id, "zibal")
+    assert started["status"] is False  # the attempt was not attached
+
+    after = await stored(purchase)
+    assert after.status == PaymentStatus.SUCCESS
+    assert after.ledger_status == "posted"
+    assert after.delivery_status == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_two_paid_attempts_are_both_verified_but_only_one_is_counted(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    make_purchase: Callable[..., Any],
+) -> None:
+    """Both callbacks lost; the reconciler captures both payments, records one."""
+    purchase, try1 = await make_purchase(age_minutes=15)
+    try2 = str(uuid.uuid4())
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id},
+        {
+            "$set": {
+                f"tries.{try2}": PaymentSchema(
+                    uid=try2, ipg="zibal", status=PaymentStatus.PENDING
+                ).model_dump()
+            }
+        },
+    )
+    gateway.answers[try1] = paid()
+    gateway.answers[try2] = paid()
+
+    await reconciler.run_once()
+
+    after = await stored(purchase)
+    verified = [u for m, u in gateway.requests if m == "POST"]
+    # Once one attempt is paid the other is only read, never verified (a
+    # verify captures the money); here the adapter had captured it anyway.
+    assert len(verified) == 1
+    assert accounting.ledger_entries == 1
+    # Expected: the second captured payment is surfaced for refund.
+    assert after.reconcile_state == "manual_review" or any(
+        "duplicate" in str(e.get("reason")) for e in after.transitions
+    )

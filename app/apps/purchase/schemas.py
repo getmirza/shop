@@ -86,6 +86,11 @@ class PurchaseSchema(PurchaseCreateSchema, TenantUserEntitySchema):
     # "manual_review" once the reconciler gives up on an open purchase.
     reconcile_state: str | None = None
     last_reconciled_at: datetime | None = None
+    # When a failed purchase was read once more for a late success.
+    late_recheck_at: datetime | None = None
+    # Second captured payments recorded for refund (attempt marked
+    # failure_reason="duplicate_payment_needs_refund").
+    duplicate_payment_count: int = 0
     # Append-only audit trail: one entry per status change.
     transitions: list[dict] = Field(default_factory=list)
 

@@ -42,6 +42,13 @@ MAX_BACKOFF_SECONDS = 15 * 60
 START_DELAY_SECONDS = 30
 # Leave a just-paid purchase to the request that is completing it.
 PAID_GRACE = timedelta(minutes=2)
+# A paid purchase whose ledger or delivery is still pending after this long
+# is flagged for review (it keeps being retried).
+PAID_STUCK_AFTER = timedelta(hours=1)
+# Failed purchases are read once more in this age window, after every gateway
+# expiry window has passed, in case a late success's redirect was lost.
+LATE_RECHECK_MIN_AGE = timedelta(hours=3)
+LATE_RECHECK_MAX_AGE = timedelta(hours=24)
 
 
 @dataclass
@@ -58,6 +65,8 @@ class ReconcilerState:
     manual_review: int = 0
     ledger_pending: int = 0
     delivery_pending: int = 0
+    paid_stuck: int = 0
+    duplicate_payments: int = 0
 
     def reset(self) -> None:
         self.__init__()
@@ -82,6 +91,9 @@ def _outcome(purchase: Purchase) -> str:
 async def reconcile_open_purchase(purchase: Purchase) -> str:
     """Settle one open purchase; returns the outcome label."""
     review_after = Settings.reconciler_review_after_hours * 3600
+    if purchase.amount == 0:
+        # Free purchases are completed by their verify call; nothing to settle.
+        return "skipped_free"
     if purchase.tries and settlement.uses_legacy_settlement(purchase):
         # Crypto keeps its own callback/verify path (checkout is paused) and
         # other gateways have no reconcile endpoint: never guess their state.
@@ -112,9 +124,41 @@ async def complete_paid(purchase: Purchase) -> str:
     purchase = await settlement.complete_paid_purchase(
         purchase, source=settlement.SOURCE_RECONCILER
     )
-    if purchase.ledger_status == "pending" or purchase.delivery_status == "pending":
-        return "paid_incomplete"
-    return "paid_completed"
+    pending = [
+        step
+        for step, status in (
+            ("ledger", purchase.ledger_status),
+            ("delivery", purchase.delivery_status),
+        )
+        if status == "pending"
+    ]
+    if not pending:
+        return "paid_completed"
+    verified_at = settlement.as_utc(purchase.verified_at)
+    if verified_at and settlement.now_utc() - verified_at > PAID_STUCK_AFTER:
+        # Customer first: delivery is never held back for the ledger, but a
+        # step that keeps failing must be seen by a human.
+        await settlement.flag_for_review(
+            purchase,
+            "_".join(pending) + "_stuck",
+            source=settlement.SOURCE_RECONCILER,
+        )
+    return "paid_incomplete"
+
+
+async def recheck_failed(purchase: Purchase) -> str:
+    """Read a recently failed purchase's attempts once more (late success)."""
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": purchase.id}, {"$set": {"late_recheck_at": settlement.now_utc()}}
+    )
+    if settlement.uses_legacy_settlement(purchase):
+        return "late_recheck_skipped"
+    purchase = await settlement.settle_purchase(
+        purchase, source=settlement.SOURCE_LATE_RECHECK
+    )
+    if purchase.status == PaymentStatus.SUCCESS:
+        return "late_success"
+    return "late_recheck_failed"
 
 
 async def _each(
@@ -177,6 +221,24 @@ async def run_once() -> Counter:
     )
     await _each(paid, complete_paid, counts)
 
+    failed = (
+        await Purchase
+        .find({
+            "is_deleted": False,
+            "status": PaymentStatus.FAILED.value,
+            "created_at": {
+                "$gte": now - LATE_RECHECK_MAX_AGE,
+                "$lte": now - LATE_RECHECK_MIN_AGE,
+            },
+            "late_recheck_at": None,
+            "tries": {"$ne": {}},
+        })
+        .sort("created_at")
+        .limit(batch)
+        .to_list()
+    )
+    await _each(failed, recheck_failed, counts)
+
     await refresh_gauges(lookback)
     return counts
 
@@ -195,8 +257,16 @@ async def refresh_gauges(lookback: datetime) -> None:
     )
     state.manual_review = await Purchase.find({
         "is_deleted": False,
-        "status": {"$in": settlement.OPEN_STATUSES},
         "reconcile_state": "manual_review",
+    }).count()
+    stuck_before = settlement.now_utc() - PAID_STUCK_AFTER
+    state.paid_stuck = await Purchase.find({
+        "status": PaymentStatus.SUCCESS.value,
+        "$or": [{"ledger_status": "pending"}, {"delivery_status": "pending"}],
+        "verified_at": {"$lte": stuck_before},
+    }).count()
+    state.duplicate_payments = await Purchase.find({
+        "duplicate_payment_count": {"$gt": 0},
     }).count()
     state.ledger_pending = await Purchase.find({
         "status": PaymentStatus.SUCCESS.value,
@@ -335,6 +405,20 @@ def metrics_text() -> str:
             "gauge",
             "Paid purchases not yet delivered.",
             state.delivery_pending,
+        ),
+    ]
+    metrics += [
+        (
+            "shop_paid_stuck",
+            "gauge",
+            "Paid purchases with ledger or delivery pending for over an hour.",
+            state.paid_stuck,
+        ),
+        (
+            "shop_duplicate_payments",
+            "gauge",
+            "Purchases with a second captured payment to refund.",
+            state.duplicate_payments,
         ),
     ]
     lines: list[str] = []

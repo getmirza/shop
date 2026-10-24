@@ -154,12 +154,20 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
                 filter_data=data.model_dump(exclude_none=True),
             )
 
+        if data.basket_id:
+            # A basket is paid only through its own checkout purchase (created
+            # server side with the basket's price). A client-chosen basket_id
+            # would let a cheap purchase claim an expensive basket.
+            logging.warning(
+                "ignoring client basket_id on purchase create basket=%s",
+                data.basket_id,
+            )
         item = Purchase(
             tenant_id=user.tenant_id,
             user_id=data.user_id or user.user_id,
             meta_data=stamp_meta()
             or None,  # lets the payment callback resume this trace
-            **data.model_dump(exclude=["user_id"]),
+            **data.model_dump(exclude=["user_id", "basket_id"]),
         )  # type: ignore[missing-argument]
         await item.save()
         return item
