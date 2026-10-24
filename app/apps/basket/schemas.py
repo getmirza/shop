@@ -139,6 +139,9 @@ class BasketDataSchema(TenantUserEntitySchema):
     checkout_at: datetime | None = None
     purchase_id: str | None = None
     invoice_id: str | None = None
+    # When a fulfilment claimed the basket (status set to paid). A claim that
+    # stays undelivered for long was interrupted and may be redelivered.
+    paid_claimed_at: datetime | None = None
 
     discount: DiscountSchema | None = None
     voucher: VoucherSchema | None = None

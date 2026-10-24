@@ -34,6 +34,7 @@ from .services import (
     start_purchase,
     verify_purchase,
 )
+from .settlement import SOURCE_CALLBACK, settle_purchase, uses_legacy_settlement
 
 
 def require_ipg_payment_create_scope(user: UserData) -> None:
@@ -257,16 +258,36 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item: Purchase = await self.model.get_by_uid(uid)
         # The gateway redirect cannot send X-Trace-ID: continue the purchase's trace.
         adopt_trace_id((item.meta_data or {}).get("trace_id"))
-        purchase_status = item.status
 
+        if uses_legacy_settlement(item):
+            purchase = await self._verify_legacy(item)
+        else:
+            # Same path as the reconciler: success, ledger and delivery happen
+            # exactly once whichever of the two gets there first.
+            purchase = await settle_purchase(item, source=SOURCE_CALLBACK)
+
+        accept = request.headers.get("accept", "")
+        if "application/json" in accept and "text/html" not in accept:
+            return purchase
+
+        target = purchase.callback_url
+        if purchase.status != PurchaseStatus.SUCCESS:
+            # The basket's validate link only accepts a paid purchase: send an
+            # unpaid (failed or still pending) buyer straight back to where the
+            # basket was started from, with the purchase status.
+            target = await basket_return_url(purchase) or target
+        purchase_redirect_url = add_query_params(
+            target,
+            {"purchase_id": purchase.uid, "status": purchase.status.value},
+        )
+        return RedirectResponse(url=purchase_redirect_url, status_code=303)
+
+    async def _verify_legacy(self, item: Purchase) -> Purchase:
+        """Free, crypto and other-gateway purchases: the pre-reconciler path."""
+        purchase_status = item.status
         purchase: Purchase = await verify_purchase(
             tenant_id=item.tenant_id, purchase=item
         )
-        purchase_redirect_url = add_query_params(
-            purchase.callback_url,
-            {"purchase_id": purchase.uid, "status": purchase.status.value},
-        )
-
         if purchase.status == PurchaseStatus.SUCCESS:
             if purchase_status == PurchaseStatus.PENDING:
                 if is_crypto_ipg(
@@ -284,15 +305,7 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
                     await create_proposal(purchase)
             else:
                 logging.info("purchase was not pending %s", purchase_status)
-
-        accept = request.headers.get("accept", "")
-        if "application/json" in accept and "text/html" not in accept:
-            return purchase
-
-        if purchase.status == PurchaseStatus.PENDING:
-            return RedirectResponse(url=purchase_redirect_url, status_code=303)
-
-        return RedirectResponse(url=purchase_redirect_url, status_code=303)
+        return purchase
 
     async def crypto_callback(self, uid: str, request: Request) -> dict[str, str]:
         from apps.purchase.crypto import handle_crypto_callback

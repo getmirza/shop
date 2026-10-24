@@ -39,8 +39,21 @@ def _patch_mongomock_aggregate_to_be_awaitable() -> None:
     AsyncMongoMockCollection.aggregate = aggregate
 
 
+def _real_mongo_uri() -> str | None:
+    """A throwaway MongoDB to run the suite against instead of mongomock."""
+    if os.getenv("SHOP_TEST_REAL_MONGO", "").lower() in {"1", "true", "yes"}:
+        return os.getenv("MONGO_TEST_URI")
+    return None
+
+
 @pytest.fixture(scope="session")
 def mongo_client() -> Generator[object]:
+    real_uri = _real_mongo_uri()
+    if real_uri:
+        from pymongo import AsyncMongoClient
+
+        yield AsyncMongoClient(real_uri)
+        return
     from mongomock_motor import AsyncMongoMockClient
 
     _patch_mongomock_aggregate_to_be_awaitable()
@@ -49,6 +62,14 @@ def mongo_client() -> Generator[object]:
 
 # Async setup function to initialize the database with Beanie
 async def init_db(mongo_client: object) -> None:
+    if _real_mongo_uri():
+        name = f"shop_test_{os.getpid()}"
+        await mongo_client.drop_database(name)  # type: ignore[attr-defined]
+        await init_beanie(
+            database=mongo_client.get_database(name),  # type: ignore[attr-defined]
+            document_models=basic.get_all_subclasses(models.BaseEntity),
+        )
+        return
     database = mongo_client.get_database("test_db")  # type: ignore
 
     original_list_collection_names = database.list_collection_names

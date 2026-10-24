@@ -7,6 +7,8 @@ from fastapi_mongo_base.core import app_factory
 from apps.basket.routes import router as basket_router
 from apps.product.routes import public_router as product_public_router
 from apps.product.routes import router as product_router
+from apps.purchase import reconciler as payment_reconciler
+from apps.purchase.reconciler_routes import router as reconciler_router
 from apps.purchase.routes import router as purchase_router
 from apps.rewards.routes import router as rewards_router
 from apps.tenant.routes import router as tenant_router
@@ -24,7 +26,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Run the base lifespan and record when startup has finished."""
     async with app_factory.lifespan(app=app, settings=settings):
         mark_lifespan_startup_complete()
-        yield
+        reconciler_task = payment_reconciler.start()
+        try:
+            yield
+        finally:
+            await payment_reconciler.stop(reconciler_task)
 
 
 # create_app initialises Sentry; the filters attach to that client.
@@ -40,6 +46,7 @@ for router in [
     purchase_router,
     tenant_router,
     rewards_router,
+    reconciler_router,
 ]:
     server_router.include_router(router)
 

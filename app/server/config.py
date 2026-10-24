@@ -63,6 +63,31 @@ class Settings(config.Settings):
     bot_webhook_api_key: str = os.getenv("BOT_WEBHOOK_API_KEY", "")
     # Tenant whose active products are exposed on the public catalog endpoint.
     shop_public_tenant: str = os.getenv("SHOP_PUBLIC_TENANT", "")
+    # Accounting treasury wallet that funds the buyer's top-up for a gateway
+    # payment (a per-tenant ``Tenant.treasury_wallet_id`` takes precedence).
+    shop_treasury_wallet_id: str = os.getenv("SHOP_TREASURY_WALLET_ID", "")
+    # Payment reconciler: settles purchases whose payer never came back.
+    reconciler_enabled: bool = os.getenv("SHOP_RECONCILER_ENABLED", "true").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    reconciler_interval_seconds: float = float(
+        os.getenv("SHOP_RECONCILER_INTERVAL_SECONDS", "60")
+    )
+    # Leave a payment to its callback for this long before asking the gateway.
+    reconciler_min_age_minutes: float = float(
+        os.getenv("SHOP_RECONCILER_MIN_AGE_MINUTES", "10")
+    )
+    # Only purchases created within this window are reconciled automatically.
+    reconciler_lookback_days: float = float(
+        os.getenv("SHOP_RECONCILER_LOOKBACK_DAYS", "30")
+    )
+    # An open purchase still unresolved after this long is flagged for review.
+    reconciler_review_after_hours: float = float(
+        os.getenv("SHOP_RECONCILER_REVIEW_AFTER_HOURS", "24")
+    )
+    reconciler_batch_size: int = int(os.getenv("SHOP_RECONCILER_BATCH_SIZE", "50"))
 
     @classmethod
     def get_log_config(cls, console_level: str = "INFO", **kwargs: object) -> dict:

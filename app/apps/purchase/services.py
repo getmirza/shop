@@ -67,6 +67,14 @@ async def start_purchase(
 
     if amount is None:
         amount = purchase.amount
+    elif amount != purchase.amount:
+        # A payer-chosen amount let a smaller gateway payment complete the
+        # whole purchase. The gateway must always charge the purchase amount.
+        return {
+            "status": False,
+            "message": "Payment amount must equal the purchase amount",
+            "error": "invalid_amount",
+        }
 
     if not purchase.status.is_open():
         return {

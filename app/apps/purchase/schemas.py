@@ -72,6 +72,23 @@ class PurchaseSchema(PurchaseCreateSchema, TenantUserEntitySchema):
 
     duration: int = 60 * 60  # in seconds
 
+    # Settlement of a successful gateway payment (set when it becomes SUCCESS;
+    # ``None`` on purchases settled before the reconciler existed).
+    # ledger: "pending" until Accounting confirms the top-up and debit.
+    ledger_status: Literal["pending", "posted"] | None = None
+    ledger_proposal_id: str | None = None
+    ledger_error: str | None = None
+    # delivery: "pending" until the basket is fulfilled; "not_applicable" for
+    # purchases without a basket.
+    delivery_status: Literal["pending", "delivered", "not_applicable"] | None = None
+    delivery_error: str | None = None
+    failure_reason: str | None = None
+    # "manual_review" once the reconciler gives up on an open purchase.
+    reconcile_state: str | None = None
+    last_reconciled_at: datetime | None = None
+    # Append-only audit trail: one entry per status change.
+    transitions: list[dict] = Field(default_factory=list)
+
     def is_overdue(self) -> bool:
         created_at = self.created_at
         if created_at.tzinfo is None:

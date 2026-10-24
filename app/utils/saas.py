@@ -69,6 +69,9 @@ class EnrollmentCreateSchema(BaseModel):
 
     due_date: datetime | None = None
 
+    # SaaS returns the existing enrollment for a repeated key (delivery retry).
+    idempotency_key: str | None = None
+
     model_config = ConfigDict(allow_inf_nan=True)
 
     @model_validator(mode="after")
