@@ -13,6 +13,7 @@ from pydantic import (
 
 from server.config import Settings
 from utils.accounting import AccountingClient
+from utils.decimals import BsonDecimal
 
 
 class PaymentStatus(StrEnum):
@@ -39,7 +40,7 @@ class PaymentSchema(BaseEntitySchema):
     wallet_address: str | None = None
     network: str | None = None
     payment_url: str | None = None
-    crypto_amount: Decimal | None = None
+    crypto_amount: BsonDecimal | None = None
     crypto_currency: str | None = None
     expires_at: datetime | None = None
 
@@ -47,7 +48,7 @@ class PaymentSchema(BaseEntitySchema):
 class IPGPaymentSchema(BaseModel):
     user_id: str | None = None
     wallet_id: str
-    amount: Decimal
+    amount: BsonDecimal
 
     phone: str | None = None
     description: str  # | None = None

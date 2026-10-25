@@ -27,6 +27,9 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
+
+from pydantic import ValidationError
 
 from server.config import Settings
 from utils.ipg import PaymentStatus
@@ -67,12 +70,15 @@ class ReconcilerState:
     delivery_pending: int = 0
     paid_stuck: int = 0
     duplicate_payments: int = 0
+    unreadable: int = 0
 
     def reset(self) -> None:
         self.__init__()
 
 
 state = ReconcilerState()
+# Purchase uids already warned about as unreadable (one WARNING each).
+_warned_unreadable: set[object] = set()
 
 
 def _age_seconds(purchase: Purchase) -> float:
@@ -185,6 +191,71 @@ async def _each(
         counts[outcome] += 1
 
 
+async def mark_unreadable(raw: dict[str, Any], error: Exception) -> None:
+    """
+    Take a purchase the model cannot load out of the loop, once, for a human.
+
+    A plain update on the raw document: loading it is what fails.
+    """
+    uid = raw.get("uid")
+    if uid not in _warned_unreadable:
+        _warned_unreadable.add(uid)
+        where = (
+            error.errors()[0]["loc"]
+            if isinstance(error, ValidationError) and error.error_count()
+            else None
+        )
+        logger.warning(
+            "unreadable purchase skipped purchase=%s error_type=%s field=%s",
+            uid,
+            type(error).__name__,
+            where,
+        )
+    entry = settlement.audit_entry(
+        raw.get("status"),
+        raw.get("status"),
+        reason="unreadable_document",
+        source=settlement.SOURCE_RECONCILER,
+    )
+    entry["review"] = True
+    await Purchase.get_pymongo_collection().update_one(
+        {"_id": raw["_id"], "reconcile_unreadable": {"$ne": True}},
+        {
+            "$set": {
+                "reconcile_state": "manual_review",
+                "reconcile_unreadable": True,
+            },
+            "$push": {"transitions": entry},
+        },
+    )
+
+
+async def load_purchases(
+    query: dict[str, Any], sort_field: str, batch: int, counts: Counter
+) -> list[Purchase]:
+    """
+    Load purchases one document at a time.
+
+    A document the model rejects (old or foreign data) is flagged and skipped:
+    one bad document must never stop the pass.
+    """
+    cursor = (
+        Purchase
+        .get_pymongo_collection()
+        .find(query | {"reconcile_unreadable": {"$ne": True}})
+        .sort(sort_field, 1)
+        .limit(batch)
+    )
+    purchases: list[Purchase] = []
+    async for raw in cursor:
+        try:
+            purchases.append(Purchase.model_validate(raw))
+        except Exception as error:  # any bad document: flag it, keep going
+            await mark_unreadable(raw, error)
+            counts["unreadable"] += 1
+    return purchases
+
+
 async def run_once() -> Counter:
     """One reconciliation pass. Raises only if the database cannot be queried."""
     now = settlement.now_utc()
@@ -193,37 +264,34 @@ async def run_once() -> Counter:
     batch = Settings.reconciler_batch_size
     counts: Counter = Counter()
 
-    open_purchases = (
-        await Purchase
-        .find({
+    open_purchases = await load_purchases(
+        {
             "is_deleted": False,
             "status": {"$in": settlement.OPEN_STATUSES},
             "created_at": {"$gte": lookback, "$lte": min_age},
             "reconcile_state": {"$ne": "manual_review"},
-        })
-        .sort("created_at")
-        .limit(batch)
-        .to_list()
+        },
+        "created_at",
+        batch,
+        counts,
     )
     await _each(open_purchases, reconcile_open_purchase, counts)
 
-    paid = (
-        await Purchase
-        .find({
+    paid = await load_purchases(
+        {
             "is_deleted": False,
             "status": PaymentStatus.SUCCESS.value,
             "$or": [{"ledger_status": "pending"}, {"delivery_status": "pending"}],
             "updated_at": {"$lte": now - PAID_GRACE},
-        })
-        .sort("updated_at")
-        .limit(batch)
-        .to_list()
+        },
+        "updated_at",
+        batch,
+        counts,
     )
     await _each(paid, complete_paid, counts)
 
-    failed = (
-        await Purchase
-        .find({
+    failed = await load_purchases(
+        {
             "is_deleted": False,
             "status": PaymentStatus.FAILED.value,
             "created_at": {
@@ -232,10 +300,10 @@ async def run_once() -> Counter:
             },
             "late_recheck_at": None,
             "tries": {"$ne": {}},
-        })
-        .sort("created_at")
-        .limit(batch)
-        .to_list()
+        },
+        "created_at",
+        batch,
+        counts,
     )
     await _each(failed, recheck_failed, counts)
 
@@ -243,39 +311,48 @@ async def run_once() -> Counter:
     return counts
 
 
+async def _count(query: dict[str, Any]) -> int:
+    return await Purchase.get_pymongo_collection().count_documents(query)
+
+
 async def refresh_gauges(lookback: datetime) -> None:
-    open_payments = await Purchase.find({
+    """Gauges from raw counts and projections: never loads whole documents."""
+    open_query = {
         "is_deleted": False,
         "status": {"$in": settlement.OPEN_STATUSES},
         "created_at": {"$gte": lookback},
         "reconcile_state": {"$ne": "manual_review"},
         "tries": {"$ne": {}},
-    }).to_list()
-    state.open_payments = len(open_payments)
-    state.oldest_open_payment_age_seconds = max(
-        (_age_seconds(purchase) for purchase in open_payments), default=0.0
+    }
+    collection = Purchase.get_pymongo_collection()
+    state.open_payments = await _count(open_query)
+    oldest = await collection.find_one(
+        open_query, {"created_at": 1}, sort=[("created_at", 1)]
     )
-    state.manual_review = await Purchase.find({
+    created = settlement.as_utc(oldest.get("created_at")) if oldest else None
+    state.oldest_open_payment_age_seconds = (
+        (settlement.now_utc() - created).total_seconds() if created else 0.0
+    )
+    state.manual_review = await _count({
         "is_deleted": False,
         "reconcile_state": "manual_review",
-    }).count()
+    })
+    state.unreadable = await _count({"reconcile_unreadable": True})
     stuck_before = settlement.now_utc() - PAID_STUCK_AFTER
-    state.paid_stuck = await Purchase.find({
+    state.paid_stuck = await _count({
         "status": PaymentStatus.SUCCESS.value,
         "$or": [{"ledger_status": "pending"}, {"delivery_status": "pending"}],
         "verified_at": {"$lte": stuck_before},
-    }).count()
-    state.duplicate_payments = await Purchase.find({
-        "duplicate_payment_count": {"$gt": 0},
-    }).count()
-    state.ledger_pending = await Purchase.find({
+    })
+    state.duplicate_payments = await _count({"duplicate_payment_count": {"$gt": 0}})
+    state.ledger_pending = await _count({
         "status": PaymentStatus.SUCCESS.value,
         "ledger_status": "pending",
-    }).count()
-    state.delivery_pending = await Purchase.find({
+    })
+    state.delivery_pending = await _count({
         "status": PaymentStatus.SUCCESS.value,
         "delivery_status": "pending",
-    }).count()
+    })
 
 
 async def supervise(interval: float | None = None) -> None:
@@ -419,6 +496,12 @@ def metrics_text() -> str:
             "gauge",
             "Purchases with a second captured payment to refund.",
             state.duplicate_payments,
+        ),
+        (
+            "shop_unreadable_purchases",
+            "gauge",
+            "Purchases the model cannot load, skipped and flagged for review.",
+            state.unreadable,
         ),
     ]
     lines: list[str] = []
