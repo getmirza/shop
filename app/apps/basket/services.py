@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
@@ -52,29 +53,45 @@ async def _claim_basket(basket: Basket) -> bool:
     """
     if basket.id is None:
         return basket.status != BasketStatusEnum.paid
+    claimed_at = datetime.now(UTC)
     claimed = await Basket.get_pymongo_collection().find_one_and_update(
         {"_id": basket.id, "status": {"$ne": BasketStatusEnum.paid.value}},
-        {"$set": {"status": BasketStatusEnum.paid.value}},
+        {
+            "$set": {
+                "status": BasketStatusEnum.paid.value,
+                "paid_claimed_at": claimed_at,
+            }
+        },
     )
+    if claimed is not None:
+        # Keep the in-memory copy in step: a later save() replaces the document.
+        basket.paid_claimed_at = claimed_at
     return claimed is not None
 
 
 async def _release_basket_claim(basket: Basket, previous: BasketStatusEnum) -> None:
     """Undo the claim after a failed purchase so the payment can be retried."""
     basket.status = previous
+    basket.paid_claimed_at = None
     if basket.id is not None:
         await Basket.get_pymongo_collection().update_one(
             {"_id": basket.id, "status": BasketStatusEnum.paid.value},
-            {"$set": {"status": previous.value}},
+            {"$set": {"status": previous.value, "paid_claimed_at": None}},
         )
 
 
-async def buy_basket(basket: Basket, *, save: bool = True) -> Basket:
+async def fulfil_basket(basket: Basket, *, save: bool = True) -> bool:
+    """
+    Deliver a paid basket once. Returns True when this call delivered it.
+
+    False means another call already claimed the basket (delivered it, or is
+    delivering it right now).
+    """
     previous = basket.status
     if not await _claim_basket(basket):
         logging.info("Basket %s is already paid; nothing to fulfil", basket.uid)
         basket.status = BasketStatusEnum.paid
-        return basket
+        return False
 
     basket.status = BasketStatusEnum.paid
     try:
@@ -87,6 +104,11 @@ async def buy_basket(basket: Basket, *, save: bool = True) -> Basket:
     if save:
         await basket.save()
     await notify_bot_charged(basket)
+    return True
+
+
+async def buy_basket(basket: Basket, *, save: bool = True) -> Basket:
+    await fulfil_basket(basket, save=save)
     return basket
 
 
@@ -253,6 +275,11 @@ async def create_saas_enrollment(
         status="active",
         acquisition_type=AcquisitionType.purchased,
         variant=product_variant,
+        # One enrollment per purchase and basket item, however often delivery
+        # is retried (callback, return link and reconciler may all deliver).
+        idempotency_key=(
+            f"shop:{basket.purchase_id}:{item.uid}" if basket.purchase_id else None
+        ),
     )
     logging.info("enrollment_data %s", enrollment_data)
     enrollment_response = await client.post(

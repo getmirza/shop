@@ -19,6 +19,7 @@ from apps.purchase.crypto import (
 from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.accounting import AccountingClient
+from utils.currency import Currency
 from utils.ipg import (
     IPGPaymentSchema,
     PaymentSchema,
@@ -29,6 +30,7 @@ from utils.ipg import (
 )
 
 from .models import Purchase
+from .settlement import attach_attempt, basket_mismatch, fail_overdue_at_start
 
 
 async def purchases_options(purchase: Purchase) -> list[str]:
@@ -41,6 +43,53 @@ def successful_crypto_try(purchase: Purchase) -> PaymentSchema | None:
         if is_crypto_ipg(trial.ipg) and trial.status == PaymentStatus.SUCCESS:
             return trial
     return None
+
+
+async def _start_rejection(
+    purchase: Purchase, ipg: str, amount: Decimal | None
+) -> dict | None:
+    """Why a payment attempt may not start (None when it may)."""
+    if purchase.is_overdue():
+        await fail_overdue_at_start(purchase)
+        return {
+            "status": False,
+            "message": "Purchase is overdue",
+            "error": "purchase_overdue",
+        }
+    if amount is not None and amount != purchase.amount:
+        # A payer-chosen amount let a smaller gateway payment complete the
+        # whole purchase. The gateway must always charge the purchase amount.
+        return {
+            "status": False,
+            "message": "Payment amount must equal the purchase amount",
+            "error": "invalid_amount",
+        }
+    if not purchase.status.is_open():
+        return {
+            "status": False,
+            "message": f"Purchase was {purchase.status}",
+            "error": "invalid_purchase",
+        }
+    if (
+        purchase.amount
+        and not is_crypto_ipg(ipg)
+        and str(purchase.currency) != Currency.IRR.value
+    ):
+        # Card gateways charge rials only.
+        return {
+            "status": False,
+            "message": "Gateway payments must be in IRR",
+            "error": "unsupported_currency",
+        }
+    return None
+
+
+def _settled_meanwhile() -> dict:
+    return {
+        "status": False,
+        "message": "Purchase was settled while the payment was being created",
+        "error": "invalid_purchase",
+    }
 
 
 async def start_purchase(
@@ -57,23 +106,10 @@ async def start_purchase(
     del kwargs
     if is_crypto_ipg(ipg):
         require_crypto_enabled()
-    if purchase.is_overdue():
-        await purchase.fail()
-        return {
-            "status": False,
-            "message": "Purchase is overdue",
-            "error": "purchase_overdue",
-        }
-
-    if amount is None:
-        amount = purchase.amount
-
-    if not purchase.status.is_open():
-        return {
-            "status": False,
-            "message": f"Purchase was {purchase.status}",
-            "error": "invalid_purchase",
-        }
+    rejection = await _start_rejection(purchase, ipg, amount)
+    if rejection is not None:
+        return rejection
+    amount = purchase.amount
 
     callback_url = (
         f"{Settings.core_url}{Settings.base_path}/purchases/{purchase.uid}/verify"
@@ -85,9 +121,8 @@ async def start_purchase(
     if is_crypto_ipg(ipg):
         chain = normalize_network(network)
         payment = await create_crypto_payment(purchase=purchase, network=chain)
-        purchase.tries[payment.uid] = payment
-        purchase.status = PaymentStatus.PENDING
-        await purchase.save()
+        if not await attach_attempt(purchase, payment):
+            return _settled_meanwhile()
         return {
             "status": True,
             "uid": purchase.uid,
@@ -108,9 +143,10 @@ async def start_purchase(
     logging.info("IPGPaymentSchema: %s", ipg_schema.model_dump(exclude={"phone"}))
 
     payment = await create_payment(tenant_id, ipg, ipg_schema)
-    purchase.tries[payment.uid] = payment
-    purchase.status = PaymentStatus.PENDING
-    await purchase.save()
+    if not await attach_attempt(purchase, payment):
+        # Settled (paid, failed) while the gateway created this payment; the
+        # new gateway payment is never started and expires at the adapter.
+        return _settled_meanwhile()
     return {
         "status": True,
         "uid": purchase.uid,
@@ -206,6 +242,15 @@ async def fulfill_paid_purchase(purchase: Purchase) -> Purchase:
         user_id=purchase.user_id,
     )
     if basket is None or basket.status == BasketStatusEnum.paid:
+        return purchase
+    mismatch = basket_mismatch(basket, purchase)
+    if mismatch:
+        logging.error(
+            "crypto delivery refused purchase=%s basket=%s reason=%s",
+            purchase.uid,
+            basket.uid,
+            mismatch,
+        )
         return purchase
     await validate_basket(basket)
     await buy_basket(basket)

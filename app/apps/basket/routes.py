@@ -6,6 +6,8 @@ from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from fastapi_mongo_base.schemas import PaginatedResponse
 from fastapi_mongo_base.utils import usso_routes
 
+from apps.purchase.models import Purchase
+from apps.purchase.settlement import deliver
 from server.config import Settings
 from utils.schemas import RedirectUrlSchema
 from utils.texttools import add_query_params
@@ -328,7 +330,16 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         if not basket:
             raise BaseHTTPException(404, "basket_not_found", "Basket not found")
         await validate_basket(basket)
-        await buy_basket(basket)
+        purchase = await Purchase.get_item(
+            uid=basket.purchase_id, tenant_id=basket.tenant_id, user_id=basket.user_id
+        )
+        if purchase is not None and purchase.delivery_status is not None:
+            # Settled by the shared settlement path: deliver through it so the
+            # purchase records the delivery (a no-op when already delivered).
+            if purchase.delivery_status == "pending":
+                await deliver(purchase, source="return_link")
+        else:
+            await buy_basket(basket)
         if not basket.callback_url:
             raise BaseHTTPException(
                 400, "invalid_callback_url", "Callback URL not found"

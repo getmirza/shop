@@ -70,3 +70,36 @@ We welcome contributions from the community. If you wish to contribute to the SD
 
 ## License
 Distributed under the Apache 2.0 License. See LICENSE for more information.
+## Gateway payment settlement and reconciler
+
+Zibal and PayPing purchases settle through one path,
+`apps/purchase/settlement.py`, used by both the payment callback
+(`/purchases/{uid}/verify`) and the background reconciler
+(`apps/purchase/reconciler.py`):
+
+1. the purchase becomes `SUCCESS` once (atomic update on its status), with
+   `ledger_status` and `delivery_status` set to `pending`;
+2. one Accounting compound proposal, idempotency key `shop-purchase:<uid>`,
+   records the gateway receipt (treasury -> buyer) and the purchase
+   (buyer -> shop wallet);
+3. the basket is delivered once; each SaaS enrollment carries the key
+   `shop:<purchase>:<item>`.
+
+Steps 2 and 3 are retried until they succeed. Every change appends
+`{from, to, reason, gateway_code, source, trace_id, at}` to
+`Purchase.transitions`. Free, crypto and other-gateway purchases keep the
+previous path. Purchases settled before this change (`ledger_status` unset)
+are never charged again automatically.
+
+The reconciler runs every `SHOP_RECONCILER_INTERVAL_SECONDS`. It asks the
+adapters' internal `reconcile` endpoints about purchases open for longer than
+`SHOP_RECONCILER_MIN_AGE_MINUTES`, completes paid purchases whose ledger or
+delivery step is pending, expires unstarted purchases, and flags a purchase
+still unresolved after `SHOP_RECONCILER_REVIEW_AFTER_HOURS` as
+`reconcile_state=manual_review` without guessing its status. Metrics for
+Prometheus are served at `/api/shop/v1/reconciler/metrics` to in-network
+requests only (requests relayed by Traefik are refused).
+
+`scripts/report_unrecorded_gateway_payments.py` is a read-only report of
+successful gateway payments missing from the ledger and of adapter payments
+that Shop never completed.
