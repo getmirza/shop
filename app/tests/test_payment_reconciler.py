@@ -12,11 +12,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 import pytest_asyncio
+from bson import Decimal128
 from usso import UserData
 
 from apps.basket import services as basket_services
@@ -1460,3 +1461,85 @@ async def test_verified_success_settles_despite_a_review_flag(
     assert result.status == PaymentStatus.SUCCESS
     assert result.reconcile_state is None
     assert result.delivery_status == "delivered"
+
+
+# ------------------------------------------- stored-data robustness
+
+
+def _raw_purchase(tenant_id: str, **fields: object) -> dict[str, Any]:
+    created = datetime.now(UTC) - timedelta(minutes=30)
+    return {
+        "uid": str(uuid.uuid4()),
+        "tenant_id": tenant_id,
+        "user_id": "buyer-1",
+        "wallet_id": "buyer-wallet",
+        "amount": Decimal128("50000"),
+        "original_amount": Decimal128("50000"),
+        "currency": "IRR",
+        "description": "raw",
+        "callback_url": "https://getmirza.ir/done",
+        "status": "PENDING",
+        "is_deleted": False,
+        "tries": {},
+        "transitions": [],
+        "created_at": created,
+        "updated_at": created,
+    } | fields
+
+
+@pytest.mark.asyncio
+async def test_crypto_attempt_with_decimal128_amount_loads(tenant: Tenant) -> None:
+    """Production: tries.<uid>.crypto_amount stored as Decimal128 broke every pass."""
+    raw = _raw_purchase(
+        tenant.tenant_id,
+        tries={
+            "pay_1": {
+                "uid": "pay_1",
+                "ipg": "crypto",
+                "status": "PENDING",
+                "crypto_amount": Decimal128("0.02"),
+                "crypto_currency": "USDT",
+            }
+        },
+    )
+    await Purchase.get_pymongo_collection().insert_one(raw)
+
+    loaded = await Purchase.find_one({"uid": raw["uid"]})
+    counts = await reconciler.run_once()
+
+    assert loaded.tries["pay_1"].crypto_amount == Decimal("0.02")
+    assert counts == {"skipped_crypto": 1}
+
+
+@pytest.mark.asyncio
+async def test_one_unreadable_purchase_never_stops_the_pass(
+    gateway: FakeGateway,
+    accounting: FakeAccounting,
+    saas: FakeSaas,
+    notify: AsyncMock,
+    tenant: Tenant,
+    make_purchase: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad = _raw_purchase(tenant.tenant_id, amount="not-a-number")
+    await Purchase.get_pymongo_collection().insert_one(bad)
+    good, try_uid = await make_purchase(age_minutes=15)
+    gateway.answers[try_uid] = paid()
+
+    warn = MagicMock()
+    monkeypatch.setattr(reconciler.logger, "warning", warn)
+    first = await reconciler.run_once()
+    second = await reconciler.run_once()
+
+    flagged = await Purchase.get_pymongo_collection().find_one({"uid": bad["uid"]})
+    assert first["unreadable"] == 1
+    assert first["completed"] == 1
+    assert (await stored(good)).status == PaymentStatus.SUCCESS
+    assert flagged["reconcile_unreadable"] is True
+    assert flagged["reconcile_state"] == "manual_review"
+    assert flagged["transitions"][-1]["reason"] == "unreadable_document"
+    assert "unreadable" not in second
+    warnings = [c for c in warn.call_args_list if "unreadable purchase" in c.args[0]]
+    assert len(warnings) == 1
+    assert reconciler.state.unreadable == 1
+    assert "shop_unreadable_purchases 1" in reconciler.metrics_text()

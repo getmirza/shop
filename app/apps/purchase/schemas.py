@@ -91,6 +91,8 @@ class PurchaseSchema(PurchaseCreateSchema, TenantUserEntitySchema):
     # Second captured payments recorded for refund (attempt marked
     # failure_reason="duplicate_payment_needs_refund").
     duplicate_payment_count: int = 0
+    # Set by the reconciler when the stored document cannot be loaded.
+    reconcile_unreadable: bool = False
     # Append-only audit trail: one entry per status change.
     transitions: list[dict] = Field(default_factory=list)
 
