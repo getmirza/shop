@@ -99,9 +99,11 @@ def panel_checkout_url(purchase_uid: str) -> str:
 
 
 def checkout_url_for_purchase(purchase: object) -> str:
-    # Always the panel page: it signs the buyer in before starting the payment,
-    # and a bare GET /purchases/{uid}/start carries no token (401).
-    return panel_checkout_url(purchase.uid)
+    uid = purchase.uid
+    ipgs = [str(item).lower() for item in (purchase.available_ipgs or [])]
+    if CRYPTO_IPG_NAME in ipgs:
+        return panel_checkout_url(uid)
+    return f"{Settings.core_url}{Settings.base_path}/purchases/{uid}/start"
 
 
 def crypto_callback_url(purchase_uid: str) -> str:
