@@ -92,20 +92,23 @@ def test_panel_checkout_url(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_checkout_url_always_uses_panel(
+def test_checkout_url_uses_panel_when_crypto_available(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         "apps.purchase.crypto.Settings.panel_url", "https://panel.uln.me"
     )
+    monkeypatch.setattr("apps.purchase.crypto.Settings.core_url", "https://saas.uln.me")
+    monkeypatch.setattr("apps.purchase.crypto.Settings.base_path", "/api/shop/v1")
     purchase = MagicMock()
     purchase.uid = "buy-1"
-    expected = (
-        "https://panel.uln.me/dashboard/account/billing/checkout/?purchase_id=buy-1"
+    purchase.available_ipgs = ["ipg", "crypto"]
+    assert checkout_url_for_purchase(purchase).endswith("purchase_id=buy-1")
+
+    purchase.available_ipgs = ["ipg"]
+    assert checkout_url_for_purchase(purchase) == (
+        "https://saas.uln.me/api/shop/v1/purchases/buy-1/start"
     )
-    for ipgs in (["ipg", "crypto"], ["ipg"], ["zibal"], []):
-        purchase.available_ipgs = ipgs
-        assert checkout_url_for_purchase(purchase) == expected
 
 
 def test_payment_from_crypto_response() -> None:

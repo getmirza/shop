@@ -290,6 +290,37 @@ async def test_purchase_start_calls_ipg_service_and_returns_public_checkout_link
 
 
 @pytest.mark.asyncio
+async def test_shareable_start_link_works_without_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apps.purchase import routes as purchase_routes
+
+    purchase = await _stored_purchase(available_ipgs=["zibal"])
+    router = PurchaseRouter()
+    monkeypatch.setattr(router, "get_user_or_none", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        router, "get_user", AsyncMock(side_effect=AssertionError("login required"))
+    )
+    monkeypatch.setattr(Purchase, "get_by_uid", AsyncMock(return_value=purchase))
+    monkeypatch.setattr(
+        purchase_routes, "fetch_user_phone", AsyncMock(return_value=None)
+    )
+    started = AsyncMock(
+        return_value={"status": True, "url": "https://zibal.example/1", "ipg": "zibal"}
+    )
+    monkeypatch.setattr(purchase_routes, "start_purchase", started)
+
+    response = await router.start_purchase(
+        request=object(), uid=purchase.uid, ipg="zibal", amount=Decimal("1")
+    )
+
+    assert response.headers["location"] == "https://zibal.example/1"
+    # A payer can never choose the amount through the public link.
+    assert started.await_args.kwargs["amount"] is None
+    assert started.await_args.kwargs["user_id"] == purchase.user_id
+
+
+@pytest.mark.asyncio
 async def test_retrieve_purchase_requests_wallet_read_scope_before_listing_wallets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

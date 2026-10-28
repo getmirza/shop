@@ -205,6 +205,17 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
     ) -> RedirectUrlSchema:
         user = await self.get_user(request)
         require_ipg_payment_create_scope(user)
+        return await self._start_purchase_url(request, uid, ipg, amount, network, user)
+
+    async def _start_purchase_url(
+        self,
+        request: Request,
+        uid: str,
+        ipg: str | None,
+        amount: Decimal | None,
+        network: str | None,
+        user: UserData | None,
+    ) -> RedirectUrlSchema:
         item = await self.model.get_by_uid(uid)
 
         if ipg is None:
@@ -253,8 +264,16 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         amount: Decimal | None = None,
         network: str | None = None,
     ) -> RedirectResponse:
-        redirect_dict = await self.start_purchase_url(
-            request, uid, ipg, amount, network
+        # The shareable pay link: the purchase id alone identifies the payment,
+        # so anyone holding it can pay without signing in. The price, owner and
+        # gateway list come from the stored purchase, never from the request.
+        redirect_dict = await self._start_purchase_url(
+            request,
+            uid,
+            ipg,
+            None,
+            network,
+            self.get_user_or_none(request),
         )
         return RedirectResponse(url=redirect_dict.redirect_url)
 
