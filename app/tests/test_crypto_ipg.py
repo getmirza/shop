@@ -100,7 +100,9 @@ def test_checkout_url_always_uses_panel(
     )
     purchase = MagicMock()
     purchase.uid = "buy-1"
-    expected = "https://panel.uln.me/dashboard/account/billing/checkout/?purchase_id=buy-1"
+    expected = (
+        "https://panel.uln.me/dashboard/account/billing/checkout/?purchase_id=buy-1"
+    )
     for ipgs in (["ipg", "crypto"], ["ipg"], ["zibal"], []):
         purchase.available_ipgs = ipgs
         assert checkout_url_for_purchase(purchase) == expected
