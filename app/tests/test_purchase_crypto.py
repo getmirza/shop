@@ -320,6 +320,63 @@ async def test_shareable_start_link_works_without_login(
     assert started.await_args.kwargs["user_id"] == purchase.user_id
 
 
+async def _start_link(
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: list[object],
+    available_ipgs: list[str],
+    ipg: str | None = None,
+) -> tuple[object, AsyncMock]:
+    from apps.purchase import routes as purchase_routes
+
+    purchase = await _stored_purchase(available_ipgs=available_ipgs)
+    router = PurchaseRouter()
+    monkeypatch.setattr(router, "get_user_or_none", lambda *_a, **_k: None)
+    monkeypatch.setattr(Purchase, "get_by_uid", AsyncMock(return_value=purchase))
+    monkeypatch.setattr(
+        purchase_routes, "fetch_user_phone", AsyncMock(return_value=None)
+    )
+    started = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(purchase_routes, "start_purchase", started)
+    result = await router.start_purchase(request=object(), uid=purchase.uid, ipg=ipg)
+    return result, started
+
+
+@pytest.mark.asyncio
+async def test_start_link_tries_next_gateway_when_first_cannot_create_payment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, started = await _start_link(
+        monkeypatch,
+        [
+            BaseHTTPException(503, "102", "no active gateway"),
+            {"status": True, "url": "https://zibal.example/1", "ipg": "zibal"},
+        ],
+        ["payping", "zibal"],
+    )
+
+    assert result.headers["location"] == "https://zibal.example/1"
+    assert [c.kwargs["ipg"] for c in started.await_args_list] == ["payping", "zibal"]
+
+
+@pytest.mark.asyncio
+async def test_start_link_does_not_retry_a_chosen_gateway_or_a_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(BaseHTTPException):
+        await _start_link(
+            monkeypatch,
+            [BaseHTTPException(503, "102", "no active gateway")],
+            ["payping", "zibal"],
+            ipg="payping",
+        )
+    with pytest.raises(BaseHTTPException):
+        await _start_link(
+            monkeypatch,
+            [BaseHTTPException(400, "invalid_purchase", "closed")],
+            ["payping", "zibal"],
+        )
+
+
 @pytest.mark.asyncio
 async def test_retrieve_purchase_requests_wallet_read_scope_before_listing_wallets(
     monkeypatch: pytest.MonkeyPatch,

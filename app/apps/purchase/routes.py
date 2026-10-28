@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal
 
+import httpx
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
@@ -219,25 +220,43 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
         item = await self.model.get_by_uid(uid)
 
         if ipg is None:
-            available_ipgs = merge_available_ipgs(item.available_ipgs)
-            if not available_ipgs:
+            candidates = merge_available_ipgs(item.available_ipgs)
+            if not candidates:
                 raise BaseHTTPException(
                     503, "payment_method_unavailable", "No payment method is available"
                 )
-            ipg = available_ipgs[0]
+        else:
+            candidates = [ipg]
 
         phone = gateway_mobile(user.phone if user else None) or gateway_mobile(
             await fetch_user_phone(request, item.user_id)
         )
-        start_data = await start_purchase(
-            purchase=item,
-            tenant_id=item.tenant_id,
-            ipg=ipg,
-            amount=amount,
-            user_id=item.user_id,
-            phone=phone,
-            network=network,
-        )
+        # With no gateway chosen, a gateway that cannot create the payment (not
+        # activated, down) must not stop the buyer: the next one is tried.
+        for index, ipg in enumerate(candidates):
+            try:
+                start_data = await start_purchase(
+                    purchase=item,
+                    tenant_id=item.tenant_id,
+                    ipg=ipg,
+                    amount=amount,
+                    user_id=item.user_id,
+                    phone=phone,
+                    network=network,
+                )
+                break
+            except (BaseHTTPException, httpx.HTTPError) as error:
+                status = getattr(error, "status_code", None) or 0
+                gateway_down = isinstance(error, httpx.HTTPError) or status >= 500
+                if not gateway_down or index == len(candidates) - 1:
+                    raise
+                logging.warning(
+                    "gateway %s could not start purchase %s, trying %s: %s",
+                    ipg,
+                    item.uid,
+                    candidates[index + 1],
+                    error,
+                )
 
         if start_data["status"]:
             crypto_payload = start_data.get("crypto")
