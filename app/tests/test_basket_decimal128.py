@@ -1,6 +1,7 @@
 """Stored baskets carry Decimal128 inside bundles; the API must still return them."""
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 from bson.decimal128 import Decimal128
 from pydantic import TypeAdapter
@@ -35,10 +36,9 @@ def test_item_from_db_serializes_to_json() -> None:
 def test_charged_coins_unchanged() -> None:
     item = BasketItemSchema.model_validate(_stored_item())
 
-    class _Basket:
-        items = {"pack-1": item}
+    basket = SimpleNamespace(items={"pack-1": item})
 
-    assert charged_coins(_Basket()) == Decimal("100")
+    assert charged_coins(basket) == Decimal("100")
 
 
 def test_plain_decimals_leaves_other_values() -> None:
