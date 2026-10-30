@@ -11,6 +11,7 @@ from apps.product.models import Product
 from apps.product.schemas import ItemType
 from server.config import Settings
 from utils.currency import Currency
+from utils.decimals import plain_decimals
 
 
 class DiscountSchema(BaseModel):
@@ -68,6 +69,11 @@ class BasketItemSchema(BasketItemCreateSchema):
 
     # Optional additional data field for future extensions or custom data
     meta_data: dict | None = None
+
+    @field_validator("bundles", "meta_data", mode="before")
+    @classmethod
+    def plain_nested_decimals(cls, value: object) -> object:
+        return plain_decimals(value)
 
     @property
     def price(self) -> Decimal:
