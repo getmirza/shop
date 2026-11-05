@@ -1,6 +1,6 @@
 """Load a buyer's own basket or purchase, whatever the base library filters."""
 
-from typing import Protocol, TypeVar
+from typing import Protocol
 
 from fastapi_mongo_base.errors.status import NotFoundError
 from usso import UserData, authorization
@@ -11,10 +11,7 @@ class _HasResourcePath(Protocol):
     def resource_path(self) -> str: ...
 
 
-Owned = TypeVar("Owned")
-
-
-async def find_owned(
+async def find_owned[Owned](
     router: _HasResourcePath,
     model: type[Owned],
     user: UserData,

@@ -22,6 +22,7 @@ from fastapi_mongo_base.utils import usso_routes
 from pydantic import ValidationError
 from usso import UserData
 
+from apps.basket import services as basket_services
 from apps.basket.models import Basket
 from apps.basket.schemas import (
     BasketItemChangeSchema,
@@ -29,7 +30,6 @@ from apps.basket.schemas import (
     BasketItemSchema,
     BasketUpdateSchema,
 )
-from apps.basket import services as basket_services
 from apps.basket.services import create_saas_enrollment
 from apps.product.models import Product
 from apps.product.schemas import ItemType

@@ -215,13 +215,11 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         # purchase_id is stamped on the basket during checkout creation
         from .models import Basket as BasketModel
 
-        basket = await BasketModel.find_one(
-            {
-                "tenant_id": user.tenant_id,
-                "invoice_id": data.invoice_id,
-                "is_deleted": False,
-            }
-        )
+        basket = await BasketModel.find_one({
+            "tenant_id": user.tenant_id,
+            "invoice_id": data.invoice_id,
+            "is_deleted": False,
+        })
         return RedirectUrlSchema(
             redirect_url=url,
             purchase_id=basket.purchase_id if basket else None,
