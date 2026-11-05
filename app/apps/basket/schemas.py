@@ -1,11 +1,11 @@
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Self
 
 from fastapi_mongo_base.schemas import TenantUserEntitySchema
 from fastapi_mongo_base.utils.bsontools import decimal_amount
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from apps.product.models import Product
 from apps.product.schemas import ItemType
@@ -29,6 +29,24 @@ class VoucherSchema(BaseModel):
     code: str | None
 
 
+# A basket line is 1 to 10 whole packages. Fractions would let a buyer pay
+# for 0.005 of a package and still receive all of its coins.
+MAX_QUANTITY = 10
+
+
+def whole_quantity(value: Decimal, *, minimum: int = 1) -> Decimal:
+    """Return ``value`` if it is a whole number from ``minimum`` to 10."""
+    if (
+        not value.is_finite()
+        or value != value.to_integral_value()
+        or not minimum <= value <= MAX_QUANTITY
+    ):
+        raise ValueError(
+            f"quantity must be a whole number from {minimum} to {MAX_QUANTITY}"
+        )
+    return value.to_integral_value()
+
+
 class BasketItemCreateSchema(BaseModel):
     uid: str
     currency: str = Settings.currency
@@ -37,13 +55,15 @@ class BasketItemCreateSchema(BaseModel):
     @field_validator("quantity", mode="before")
     @classmethod
     def validate_quantity(cls, value: Decimal) -> Decimal:
-        return decimal_amount(value)
+        return whole_quantity(decimal_amount(value))
 
     async def get_basket_item(self) -> Self:
         product = await Product.get_by_uid(self.uid)
         if product is None:
             raise ValueError(f"Product with id {self.uid} not found")
-        return BasketItemSchema.model_validate(product.model_dump())
+        item = BasketItemSchema.model_validate(product.model_dump())
+        item.quantity = self.quantity
+        return item
 
 
 class BasketItemSchema(BasketItemCreateSchema):
@@ -93,10 +113,20 @@ class BasketItemSchema(BasketItemCreateSchema):
     def validate_price(cls, value: Decimal) -> Decimal:
         return decimal_amount(value)
 
+    # Stored baskets are loaded as they are; checkout checks the quantity.
     @field_validator("quantity", mode="before")
     @classmethod
     def validate_quantity(cls, value: Decimal) -> Decimal:
         return decimal_amount(value)
+
+    def scaled_bundles(self) -> list[dict] | None:
+        """The bundles of one package times the quantity bought."""
+        if self.bundles is None:
+            return None
+        return [
+            {**bundle, "quota": Decimal(str(bundle["quota"])) * self.quantity}
+            for bundle in self.bundles
+        ]
 
     async def reserve_product(self) -> None:
         return
@@ -120,6 +150,11 @@ class BasketItemChangeSchema(BaseModel):
             raise ValueError(
                 "Only one of quantity_change or new_quantity can be provided"
             )
+        if self.new_quantity is not None:
+            # 0 removes the item.
+            self.new_quantity = whole_quantity(self.new_quantity, minimum=0)
+        if self.quantity_change is not None:
+            whole_quantity(abs(self.quantity_change))
         return self
 
 
@@ -203,13 +238,15 @@ class InvoiceSettlementSchema(BaseModel):
 
 
 class BasketUpdateSchema(BaseModel):
-    status: Literal["active", "inactive", "paid", "reserve", "cancel"] | None = None
-    items: list[BasketItemSchema] | None = None
+    """
+    What a buyer may change on a basket directly.
 
-    purchase_detail_url: str | None = None
+    Items, prices, status and invoice are set by the shop itself (add item,
+    checkout, payment). Accepting them here let a buyer write any price or
+    coin amount into the basket, so any other field is rejected (422).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     meta_data: dict[str, object] | None = None
-
-    checkout_at: datetime | None = None
-    invoice_id: str | None = None
-
     voucher: VoucherSchema | None = None

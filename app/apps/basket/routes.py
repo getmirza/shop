@@ -9,6 +9,7 @@ from fastapi_mongo_base.utils import usso_routes
 from apps.purchase.models import Purchase
 from apps.purchase.settlement import deliver
 from server.config import Settings
+from utils.ownership import find_owned
 from utils.schemas import RedirectUrlSchema
 from utils.texttools import add_query_params
 
@@ -31,9 +32,17 @@ from .services import (
 )
 
 
+def item_error(error: ValueError) -> BaseHTTPException:
+    return BaseHTTPException(400, "invalid_basket_item", str(error))
+
+
 class BasketRouter(usso_routes.AbstractTenantUSSORouter):
     model = Basket
     schema = BasketDetailSchema
+
+    async def owned_basket(self, request: Request, uid: str, action: str) -> Basket:
+        user = await self.get_user(request)
+        return await find_owned(self, Basket, user, uid, action)
 
     def config_routes(self, **kwargs: object) -> None:
         super().config_routes(**kwargs)
@@ -122,8 +131,7 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         return item
 
     async def retrieve_item(self, request: Request, uid: str) -> BasketDetailSchema:
-        basket: Basket = await super().retrieve_item(request, uid)
-
+        basket = await self.owned_basket(request, uid, "read")
         return basket.detail
 
     async def list_items(
@@ -177,17 +185,18 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
     async def update_item(
         self, request: Request, uid: str, data: BasketUpdateSchema
     ) -> BasketDetailSchema:
-        basket: Basket = await super().update_item(
-            request, uid, data.model_dump(exclude_unset=True)
-        )
+        basket = await self.owned_basket(request, uid, "update")
+        basket = await Basket.update_item(basket, data.model_dump(exclude_unset=True))
         basket = await apply_discount(basket, data.voucher)
 
         return basket.detail
 
     async def delete_item(self, request: Request, uid: str) -> BasketDetailSchema:
-        basket: Basket = await super(
-            usso_routes.AbstractTenantUSSORouter, self
-        ).delete_item(request, uid)
+        basket = await self.owned_basket(request, uid, "delete")
+        if not basket.is_modifiable:
+            # A checked-out basket is still needed to deliver its payment.
+            raise BaseHTTPException(400, "Basket is not active")
+        basket = await Basket.delete_item(basket)
         return basket.detail
 
     async def settle_invoice(
@@ -258,17 +267,22 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         exclusive: bool = False,
         callback_url: str | None = None,
     ) -> BasketDetailSchema:
-        user = await self.get_user(request)
-
-        basket: Basket = await self.get_item(
-            uid=uid,
-            user_id=user.user_id,
-            tenant_id=user.tenant_id,
-            **({"callback_url": callback_url} if callback_url else {}),
-        )
+        if uid is None:
+            # No basket given: the caller's own open basket, made if needed.
+            user = await self.get_user(request)
+            basket = await self.get_or_create_for_user(
+                user.user_id, user.tenant_id, callback_url=callback_url
+            )
+        else:
+            basket = await self.owned_basket(request, uid, "update")
         if not basket.is_modifiable:
             raise BaseHTTPException(400, "Basket is not active")
-        await basket.add_basket_item(await data.get_basket_item(), exclusive=exclusive)
+        try:
+            await basket.add_basket_item(
+                await data.get_basket_item(), exclusive=exclusive
+            )
+        except ValueError as error:
+            raise item_error(error) from error
         return basket.detail
 
     async def update_basket_item(
@@ -278,22 +292,19 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         item_uid: str,
         data: BasketItemChangeSchema,
     ) -> BasketDetailSchema:
-        user = await self.get_user(request)
-        basket: Basket = await self.get_item(
-            uid=uid, user_id=user.user_id, tenant_id=user.tenant_id
-        )
+        basket = await self.owned_basket(request, uid, "update")
         if not basket.is_modifiable:
             raise BaseHTTPException(400, "Basket is not active")
-        await basket.update_basket_item(item_uid, data)
+        try:
+            await basket.update_basket_item(item_uid, data)
+        except ValueError as error:
+            raise item_error(error) from error
         return basket.detail
 
     async def delete_basket_item(
         self, request: Request, uid: str, item_uid: str
     ) -> BasketDetailSchema:
-        user = await self.get_user(request)
-        basket: Basket = await self.get_item(
-            uid=uid, user_id=user.user_id, tenant_id=user.tenant_id
-        )
+        basket = await self.owned_basket(request, uid, "update")
         if not basket.is_modifiable:
             raise BaseHTTPException(400, "Basket is not active")
         await basket.delete_basket_item(item_uid)
@@ -305,10 +316,7 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
         uid: str,
         callback_url: str | None = None,
     ) -> RedirectUrlSchema:
-        user = await self.get_user(request)
-        basket: Basket = await self.get_item(
-            uid, user_id=user.user_id, tenant_id=user.tenant_id
-        )
+        basket = await self.owned_basket(request, uid, "update")
         url = await create_checkout_basket_url(basket, callback_url)
         return RedirectUrlSchema(
             redirect_url=url,

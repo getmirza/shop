@@ -13,6 +13,7 @@ from apps.tenant.models import Tenant
 from server.config import Settings
 from utils.accounting import AccountingClient
 from utils.currency import Currency
+from utils.ownership import find_owned
 from utils.phone import gateway_mobile
 from utils.schemas import CryptoPaymentView, RedirectUrlSchema
 from utils.texttools import add_query_params
@@ -116,7 +117,9 @@ class PurchaseRouter(usso_routes.AbstractTenantUSSORouter):
 
     async def retrieve_item(self, request: Request, uid: str) -> PurchaseRetrieveSchema:
         user = await self.get_user(request)
-        item: Purchase = await self.get_item(uid, tenant_id=user.tenant_id)
+        # Only the buyer (or a shop support/admin scope) sees a purchase. The
+        # shareable pay link is /purchases/{uid}/start, which needs no read.
+        item: Purchase = await find_owned(self, Purchase, user, uid, "read")
         item = await refresh_crypto_tries(item)
         if user.user_id:
             async with AccountingClient(user.tenant_id) as client:

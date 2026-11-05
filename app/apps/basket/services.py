@@ -7,6 +7,7 @@ from fastapi_mongo_base.core.exceptions import BaseHTTPException
 
 from apps.basket.notify import notify_bot_charged
 from apps.basket.pricing import reprice_coin_items
+from apps.product.models import Product
 from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
 from apps.tenant.models import Tenant
@@ -30,6 +31,7 @@ from .schemas import (
     DiscountSchema,
     ItemType,
     VoucherSchema,
+    whole_quantity,
 )
 
 # from ufaas.apps.saas.schemas import EnrollmentCreateSchema, EnrollmentSchema
@@ -121,6 +123,34 @@ async def cancel_basket(basket: Basket, *, save: bool = True) -> Basket:
     return basket
 
 
+async def refresh_items_from_catalog(basket: Basket) -> None:
+    """
+    Make every basket line match the catalog before the buyer pays.
+
+    Price, coins and package details come from the product as it is now, never
+    from what is stored in the basket, and each quantity must be 1 to 10 whole
+    packages. An invoice settlement is priced by the shop itself when it is
+    created, so its single line is kept.
+    """
+    for key, item in list(basket.items.items()):
+        try:
+            quantity = whole_quantity(item.quantity)
+        except ValueError as error:
+            raise BaseHTTPException(400, "invalid_quantity", str(error)) from error
+        if basket.invoice_id or (item.meta_data or {}).get("invoice_id"):
+            continue
+        product = await Product.get_by_uid(item.uid)
+        if product is None or product.is_deleted:
+            raise BaseHTTPException(
+                400,
+                "invalid_product",
+                f"The product {item.uid} is no longer for sale",
+            )
+        fresh = BasketItemSchema.model_validate(product.model_dump())
+        fresh.quantity = quantity
+        basket.items[key] = fresh
+
+
 async def create_basket_payment(
     basket: Basket, callback_url: str | None = None
 ) -> Purchase:
@@ -178,6 +208,7 @@ async def create_checkout_basket_url(
         )
     if callback_url is not None:
         basket.callback_url = callback_url
+    await refresh_items_from_catalog(basket)
     # Fix the rial price now, at the dollar rate of the moment of purchase.
     await reprice_coin_items(basket.items.values())
     await refresh_discount(basket)
@@ -267,7 +298,8 @@ async def create_saas_enrollment(
     enrollment_data = EnrollmentCreateSchema(
         user_id=basket.user_id,
         workspace_id=basket.workspace_id,
-        bundles=item.bundles,
+        # Quantity 2 of a 100-coin package is one enrollment of 200 coins.
+        bundles=item.scaled_bundles(),
         price=item.price,
         invoice_id=basket.invoice_id,
         purchase_id=basket.purchase_id,

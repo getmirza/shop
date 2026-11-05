@@ -11,6 +11,7 @@ from .schemas import (
     BasketDetailSchema,
     BasketItemChangeSchema,
     BasketItemSchema,
+    whole_quantity,
 )
 
 
@@ -51,7 +52,9 @@ class Basket(BasketDataSchema, TenantUserEntity):
 
         for existing_item in self.items.values():
             if existing_item.model_dump(exclude=["uid", "quantity"]) == item_dict:
-                existing_item.quantity += item.quantity
+                existing_item.quantity = whole_quantity(
+                    existing_item.quantity + item.quantity
+                )
                 await self.save()
                 return
 
@@ -68,13 +71,15 @@ class Basket(BasketDataSchema, TenantUserEntity):
                 return
             raise ValueError(f"Item with id {item_id} not found in the basket.")
 
-        if data.new_quantity:
-            basket_item.quantity = data.new_quantity
+        if data.new_quantity is not None:
+            quantity = data.new_quantity
         else:
-            basket_item.quantity = basket_item.quantity + data.quantity_change
+            quantity = basket_item.quantity + data.quantity_change
 
-        if basket_item.quantity <= 0:
+        if quantity <= 0:
             self.items.pop(item_id)
+        else:
+            basket_item.quantity = whole_quantity(quantity)
 
         await self.save()
 
