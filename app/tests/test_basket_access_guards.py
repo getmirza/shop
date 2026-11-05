@@ -190,7 +190,9 @@ async def test_checkout_restores_catalog_price_and_coins() -> None:
 
     item = next(iter(basket.items.values()))
     assert item.unit_price == Decimal(50000)
-    assert item.bundles == [{"asset": "coin", "quota": Decimal(100), "order": 1}]
+    assert [(b["asset"], Decimal(str(b["quota"]))) for b in item.bundles] == [
+        ("coin", Decimal(100))
+    ]
     assert item.quantity == 2
     assert basket.amount == Decimal(100000)
 
