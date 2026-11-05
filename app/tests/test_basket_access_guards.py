@@ -360,7 +360,7 @@ async def test_owner_can_patch_meta_and_delete_an_open_basket(
     assert patched.json()["meta_data"] == {"source": "test"}
     assert read.status_code == 200, read.text
     assert deleted.status_code == 200, deleted.text
-    assert (await Basket.get_by_uid(basket.uid)).is_deleted
+    assert await Basket.get_by_uid(basket.uid) is None  # soft-deleted
 
 
 @pytest.mark.asyncio
