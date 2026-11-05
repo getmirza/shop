@@ -342,6 +342,45 @@ async def test_owner_can_change_their_own_basket(
 
 
 @pytest.mark.asyncio
+async def test_owner_can_patch_meta_and_delete_an_open_basket(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    product = await coin_product(tenant_id)
+    basket = await basket_with(product, owner="owner-1")
+    act_as(monkeypatch, user_id="owner-1", tenant_id=tenant_id)
+
+    patched = await client.patch(
+        f"/baskets/{basket.uid}", json={"meta_data": {"source": "test"}}
+    )
+    read = await client.get(f"/baskets/{basket.uid}")
+    deleted = await client.delete(f"/baskets/{basket.uid}")
+
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["meta_data"] == {"source": "test"}
+    assert read.status_code == 200, read.text
+    assert deleted.status_code == 200, deleted.text
+    assert (await Basket.get_by_uid(basket.uid)).is_deleted
+
+
+@pytest.mark.asyncio
+async def test_owner_cannot_delete_a_checked_out_basket(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    product = await coin_product(tenant_id)
+    basket = await basket_with(product, owner="owner-1")
+    basket.status = "locked"
+    await basket.save()
+    act_as(monkeypatch, user_id="owner-1", tenant_id=tenant_id)
+
+    response = await client.delete(f"/baskets/{basket.uid}")
+
+    assert response.status_code == 400, response.text
+    assert not (await Basket.get_by_uid(basket.uid)).is_deleted
+
+
+@pytest.mark.asyncio
 async def test_add_item_without_basket_uses_the_callers_own_basket(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
