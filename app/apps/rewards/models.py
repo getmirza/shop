@@ -54,6 +54,10 @@ class GiftCode(TenantScopedEntity):
 class GiftCodeRedemption(TenantScopedEntity):
     code: str
     redeemed_by_user_id: str
+    # True while SaaS has not confirmed the gift. The use stays held for this
+    # user, and their next redeem sends the same gift again (same key).
+    # Rows saved before this field existed were given, so the default is False.
+    gift_pending: bool = False
 
     class Settings(BaseEntity.Settings):
         __abstract__ = False

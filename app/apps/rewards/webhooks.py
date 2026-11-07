@@ -86,8 +86,10 @@ async def grant_signup_reward(
                 json=enrollment.model_dump(mode="json"),
             )
             response.raise_for_status()
-    except Exception:
-        # Nothing was paid: free the dedup slot and the budget for a retry.
+    except BaseException:
+        # No gift was confirmed (also when the request is cancelled): free the
+        # dedup slot and the budget. If SaaS did save it, the redelivery reuses
+        # the same key and SaaS returns that gift instead of a second one.
         await release(tenant_id, SIGNUP_CAMPAIGN, coins)
         await grant.delete()
         raise

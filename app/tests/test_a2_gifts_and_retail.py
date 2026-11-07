@@ -147,31 +147,77 @@ async def test_saas_error_leaves_gift_code_unused_and_retry_works() -> None:
 
 
 @pytest.mark.asyncio
-async def test_saas_http_error_also_gives_the_code_back() -> None:
+async def test_saas_refusal_gives_the_code_back() -> None:
     tenant_id = f"tenant-{uuid4()}"
     code = await gift_code(tenant_id)
-    FakeSaas.plan = [500]
+    FakeSaas.plan = [400]
 
     with pytest.raises(httpx.HTTPStatusError):
         await services.redeem_gift_code(tenant_id, code.code, "user-1")
 
     stored = await GiftCode.get_by_code(tenant_id, code.code)
     assert stored.redeemed_count == 0
+    other = await services.redeem_gift_code(tenant_id, code.code, "user-2")
+    assert other.status == "rewarded"
 
 
 @pytest.mark.asyncio
-async def test_retry_after_lost_answer_gives_one_gift() -> None:
+@pytest.mark.parametrize("outcome", ["saved_then_timeout", 500, 503])
+async def test_unclear_saas_answer_holds_the_use_for_the_same_user(
+    outcome: object,
+) -> None:
+    """SaaS may hold the gift: nobody else takes the use; the retry finishes."""
     tenant_id = f"tenant-{uuid4()}"
     code = await gift_code(tenant_id)
+    FakeSaas.plan = [outcome]
+
+    with pytest.raises(httpx.HTTPError):
+        await services.redeem_gift_code(tenant_id, code.code, "user-1")
+    other = await services.redeem_gift_code(tenant_id, code.code, "user-2")
+    retry = await services.redeem_gift_code(tenant_id, code.code, "user-1")
+    again = await services.redeem_gift_code(tenant_id, code.code, "user-1")
+
+    assert other.status == "code_exhausted"
+    assert retry.status == "rewarded"
+    # A used-up code answers "exhausted" to everyone, as before this change.
+    assert again.status == "code_exhausted"
+    assert saas_gifts() == 1
+    stored = await GiftCode.get_by_code(tenant_id, code.code)
+    assert stored.redeemed_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unclear_answer_on_a_code_with_free_uses_is_retried_once() -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    code = await gift_code(tenant_id, max_uses=5)
     FakeSaas.plan = ["saved_then_timeout"]
 
     with pytest.raises(httpx.HTTPError):
         await services.redeem_gift_code(tenant_id, code.code, "user-1")
-    result = await services.redeem_gift_code(tenant_id, code.code, "user-1")
+    retry = await services.redeem_gift_code(tenant_id, code.code, "user-1")
 
-    assert result.status == "rewarded"
-    assert len(FakeSaas.posts) == 2
+    assert retry.status == "rewarded"
     assert saas_gifts() == 1
+    stored = await GiftCode.get_by_code(tenant_id, code.code)
+    assert stored.redeemed_count == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_give_back_keeps_the_saas_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    code = await gift_code(tenant_id)
+    FakeSaas.plan = ["fail"]
+
+    async def db_down(self: object) -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("mongo down")
+
+    monkeypatch.setattr(GiftCodeRedemption, "delete", db_down)
+
+    with pytest.raises(httpx.ConnectError):
+        await services.redeem_gift_code(tenant_id, code.code, "user-1")
 
 
 @pytest.mark.asyncio
@@ -215,6 +261,25 @@ async def test_signup_retry_after_lost_answer_gives_one_gift() -> None:
 
     assert len(FakeSaas.posts) == 2
     assert saas_gifts() == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_signup_frees_the_grant_for_redelivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    payload = USSOUserWebhookSchema(tenant_id=tenant_id, user_id="user-1")
+
+    class Cancelled(FakeSaas):
+        async def post(self, *, url: str, json: dict[str, object]) -> _Response:
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(webhooks, "AccountingClient", Cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await webhooks.grant_signup_reward(tenant_id, payload)
+
+    assert await SignupRewardGrant.find_one({"tenant_id": tenant_id}) is None
 
 
 @pytest.mark.asyncio
