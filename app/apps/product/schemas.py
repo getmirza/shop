@@ -14,6 +14,16 @@ class ItemType(StrEnum):
     retail_product = "retail_product"
 
 
+def is_for_sale(item: object) -> bool:
+    """
+    True when the shop can deliver what this item sells.
+
+    Only coin packages (SaaS packages with bundles) are delivered today. Retail
+    products have no delivery yet, so paying for one would give nothing.
+    """
+    return item.item_type == ItemType.saas_package and bool(item.bundles)
+
+
 class ProductStatus(StrEnum):
     active = "active"
     inactive = "inactive"

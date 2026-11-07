@@ -8,7 +8,7 @@ from fastapi_mongo_base.utils.bsontools import decimal_amount
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from apps.product.models import Product
-from apps.product.schemas import ItemType
+from apps.product.schemas import ItemType, is_for_sale
 from server.config import Settings
 from utils.currency import Currency
 from utils.decimals import plain_decimals
@@ -61,6 +61,8 @@ class BasketItemCreateSchema(BaseModel):
         product = await Product.get_by_uid(self.uid)
         if product is None:
             raise ValueError(f"Product with id {self.uid} not found")
+        if not is_for_sale(product):
+            raise ValueError(f"Product with id {self.uid} is not for sale")
         item = BasketItemSchema.model_validate(product.model_dump())
         item.quantity = self.quantity
         return item

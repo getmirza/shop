@@ -241,13 +241,17 @@ class BasketRouter(usso_routes.AbstractTenantUSSORouter):
                     filter_data=data.model_dump(exclude_none=True)
                     | {"user_id": user_id},
                 )
+            try:
+                item = await data.get_basket_item()
+            except ValueError as error:
+                raise item_error(error) from error
             basket: Basket = await Basket(
                 tenant_id=user.tenant_id,
                 user_id=user_id or user.user_id,
                 callback_url=callback_url,
                 status=BasketStatusEnum.active,
             ).save()
-            await basket.add_basket_item(await data.get_basket_item(), exclusive=True)
+            await basket.add_basket_item(item, exclusive=True)
             url = await create_checkout_basket_url(basket, callback_url)
             return RedirectUrlSchema(
                 redirect_url=url,
