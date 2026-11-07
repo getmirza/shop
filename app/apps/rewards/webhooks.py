@@ -35,13 +35,17 @@ def _gift_enrollment(
     coins: Decimal,
     days: int,
     meta_data: dict[str, object],
+    idempotency_key: str,
 ) -> EnrollmentCreateSchema:
+    # The key makes SaaS return the gift it already saved when a redelivery
+    # follows an attempt whose answer was lost, instead of giving a second.
     return EnrollmentCreateSchema(
         user_id=user_id,
         bundles=[Bundle(asset="coin", quota=coins)],
         duration=days,
         acquisition_type=AcquisitionType.gifted,
         meta_data=meta_data,
+        idempotency_key=idempotency_key,
     )
 
 
@@ -72,6 +76,7 @@ async def grant_signup_reward(
         coins=coins,
         days=days,
         meta_data={"source": "signup", "campaign_id": SIGNUP_CAMPAIGN},
+        idempotency_key=f"signup:{payload.user_id}",
     )
     try:
         async with AccountingClient(tenant_id) as client:
@@ -144,6 +149,7 @@ async def grant_referral_reward(
                 "campaign_id": REFERRAL_CAMPAIGN,
                 "referral_code": payload.referral_code,
             },
+            idempotency_key=f"referral:{sources[user_id]}:{payload.invitee_user_id}",
         )
         response = await client.post(
             url=f"{Settings.core_url}/api/saas/v1/enrollments",

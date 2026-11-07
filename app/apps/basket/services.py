@@ -8,6 +8,7 @@ from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from apps.basket.notify import notify_bot_charged
 from apps.basket.pricing import reprice_coin_items
 from apps.product.models import Product
+from apps.product.schemas import is_for_sale
 from apps.purchase.crypto import checkout_url_for_purchase, merge_available_ipgs
 from apps.purchase.models import Purchase, PurchaseStatus
 from apps.tenant.models import Tenant
@@ -140,7 +141,7 @@ async def refresh_items_from_catalog(basket: Basket) -> None:
         if basket.invoice_id or (item.meta_data or {}).get("invoice_id"):
             continue
         product = await Product.get_by_uid(item.uid)
-        if product is None or product.is_deleted:
+        if product is None or product.is_deleted or not is_for_sale(product):
             raise BaseHTTPException(
                 400,
                 "invalid_product",

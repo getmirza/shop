@@ -55,8 +55,10 @@ async def list_public_products(
     }
     if public_tenant:
         query["tenant_id"] = public_tenant
-    if item_type is not None:
-        query["item_type"] = item_type.value
+    # Only coin packages are for sale; retail products have no delivery yet.
+    if item_type not in (None, ItemType.saas_package):
+        return {"items": [], "total": 0, "offset": offset, "limit": limit}
+    query["item_type"] = ItemType.saas_package.value
 
     items = (
         await Product.find(query)
