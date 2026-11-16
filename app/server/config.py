@@ -66,6 +66,19 @@ class Settings(config.Settings):
     # Accounting treasury wallet that funds the buyer's top-up for a gateway
     # payment (a per-tenant ``Tenant.treasury_wallet_id`` takes precedence).
     shop_treasury_wallet_id: str = os.getenv("SHOP_TREASURY_WALLET_ID", "")
+    # Cafe Bazaar subscriptions (apps/bazaar). The Pishkhan API token is a
+    # secret: it comes only from the environment.
+    bazaar_api_base: str = os.getenv(
+        "BAZAAR_API_BASE", "https://pardakht.cafebazaar.ir/devapi/v2/api"
+    )
+    bazaar_package_name: str = os.getenv("BAZAAR_PACKAGE_NAME", "app.getmirza.keyboard")
+    bazaar_api_secret: str = os.getenv("BAZAAR_PISHKHAN_API_SECRET", "")
+    bazaar_renewal_enabled: bool = os.getenv(
+        "BAZAAR_RENEWAL_ENABLED", "true"
+    ).lower() in {"1", "true", "yes"}
+    bazaar_renewal_interval_seconds: int = int(
+        os.getenv("BAZAAR_RENEWAL_INTERVAL_SECONDS", "300")
+    )
     # Payment reconciler: settles purchases whose payer never came back.
     reconciler_enabled: bool = os.getenv("SHOP_RECONCILER_ENABLED", "true").lower() in {
         "1",

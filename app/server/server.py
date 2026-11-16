@@ -5,6 +5,8 @@ from fastapi import APIRouter, FastAPI
 from fastapi_mongo_base.core import app_factory
 
 from apps.basket.routes import router as basket_router
+from apps.bazaar import renewal as bazaar_renewal
+from apps.bazaar.routes import router as bazaar_router
 from apps.product.routes import public_router as product_public_router
 from apps.product.routes import router as product_router
 from apps.purchase import reconciler as payment_reconciler
@@ -27,9 +29,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     async with app_factory.lifespan(app=app, settings=settings):
         mark_lifespan_startup_complete()
         reconciler_task = payment_reconciler.start()
+        bazaar_task = bazaar_renewal.start()
         try:
             yield
         finally:
+            await bazaar_renewal.stop(bazaar_task)
             await payment_reconciler.stop(reconciler_task)
 
 
@@ -47,6 +51,7 @@ for router in [
     tenant_router,
     rewards_router,
     reconciler_router,
+    bazaar_router,
 ]:
     server_router.include_router(router)
 
@@ -80,9 +85,11 @@ for _path in (
         if _method in {"get", "post", "put", "patch", "delete"}:
             _openapi_schema["paths"][_path][_method]["security"] = []
 
-_referral_webhook = _openapi_schema["paths"].get(
-    "/api/shop/v1/rewards/webhooks/usso-refer", {}
-).get("post")
+_referral_webhook = (
+    _openapi_schema["paths"]
+    .get("/api/shop/v1/rewards/webhooks/usso-refer", {})
+    .get("post")
+)
 if _referral_webhook is not None:
     _referral_webhook["security"] = [{"USSOWebhookSecret": []}]
 app.openapi_schema = _openapi_schema
