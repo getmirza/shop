@@ -86,6 +86,8 @@ async def subscription(sku: str, token: str) -> SubscriptionState:
         body = response.json()
     except ValueError as error:
         raise BazaarUnavailableError("unreadable answer") from error
+    if not isinstance(body, dict):
+        raise BazaarUnavailableError("answer is not an object")
     valid_until = _when(body.get("validUntilTimestampMsec"))
     if valid_until is None:
         raise BazaarUnavailableError("no validUntilTimestampMsec")
@@ -99,6 +101,7 @@ async def subscription(sku: str, token: str) -> SubscriptionState:
 
 def _error_code(response: httpx.Response) -> str:
     try:
-        return str(response.json().get("error") or "")
+        body = response.json()
+        return str(body.get("error") or "") if isinstance(body, dict) else ""
     except ValueError:
         return ""

@@ -120,7 +120,8 @@ subscriptions of online dictation (`apps/bazaar/catalog.py`):
   `purchase_not_found`; 409 `purchase_taken` (the token belongs to another
   account; the first sender owns it); 400 `unknown_product` /
   `product_mismatch`; 503 `bazaar_unavailable` / `bazaar_not_configured`
-  (nothing is saved; the app sends it again).
+  (the app sends it again). When Bazaar confirmed but saas refused the grant,
+  the purchase is saved as due and the renewal job grants it on its next pass.
 - **Once per period.** The enrollment key is
   `bazaar:<purchase token>:<period end ms>`; saas returns the same enrollment
   for a repeated key.

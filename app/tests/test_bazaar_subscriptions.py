@@ -405,3 +405,46 @@ async def test_unknown_product_and_missing_token(
     assert off.value.status_code == 503
     assert off.value.error_code == "bazaar_not_configured"
     assert bazaar.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_grant_saas_refused_is_granted_later_by_the_renewal_job(
+    bazaar: FakeBazaar,
+) -> None:
+    # Review finding: the purchase was saved but its hours were never granted
+    # unless the app sent the token again.
+    tenant_id, purchase = tenant(), token()
+    bazaar.sell(purchase, datetime.now(UTC) + timedelta(days=30))
+    FakeSaas.fail = True
+
+    with pytest.raises(Exception) as caught:
+        await verify(tenant_id, "buyer", purchase)
+
+    assert getattr(caught.value, "status_code", None) == 503
+    record = await record_of(tenant_id, purchase)
+    assert record is not None
+    assert record.periods == []
+
+    # The job finds it by itself on its next pass; nobody makes it due.
+    assert record.uid in {due.uid for due in await services.due()}
+    FakeSaas.fail = False
+    counts = await renewal.run_once()
+
+    assert counts["renewed"] == 1
+    record = await record_of(tenant_id, purchase)
+    assert len(record.periods) == 1
+    assert len(FakeSaas.enrollments) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_is_not_an_object_is_bazaar_unavailable(
+    bazaar: FakeBazaar, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        bazaar,
+        "handle",
+        lambda request: httpx.Response(200, json=["unexpected"]),
+    )
+
+    with pytest.raises(bazaar_client.BazaarUnavailableError):
+        await bazaar_client.subscription(SKU, token())

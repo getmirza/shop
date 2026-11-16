@@ -178,6 +178,9 @@ async def verify(
             sku=plan.sku,
             purchase_token=purchase_token,
             valid_until=state.valid_until,
+            # Due now: if the grant below fails, the renewal job grants it
+            # without waiting for the app to send the token again.
+            next_check_at=now_utc(),
             trace_id=get_trace_id(),
         )
         try:
@@ -201,7 +204,19 @@ async def verify(
             state.valid_until.isoformat(),
             state.auto_renewing,
         )
-    return await apply(record, state)
+    try:
+        return await apply(record, state)
+    except httpx.HTTPError as error:
+        # saas did not take the grant. The record stays due, so the renewal
+        # job sends the same grant again; the app may also send it again.
+        logger.warning(
+            "bazaar.grant_failed subscription=%s user=%s sku=%s reason=%s",
+            record.uid,
+            user_id,
+            plan.sku,
+            type(error).__name__,
+        )
+        raise _unavailable("grant") from error
 
 
 async def apply(
