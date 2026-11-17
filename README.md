@@ -103,3 +103,44 @@ requests only (requests relayed by Traefik are refused).
 `scripts/report_unrecorded_gateway_payments.py` is a read-only report of
 successful gateway payments missing from the ledger and of adapter payments
 that Shop never completed.
+
+## Cafe Bazaar keyboard subscriptions
+
+The Bazaar build of the keyboard sells three 30-day auto-renewing
+subscriptions of online dictation (`apps/bazaar/catalog.py`):
+`dictation_1h_monthly` (3,600 s), `dictation_5h_monthly` (18,000 s) and
+`dictation_10h_monthly` (36,000 s). The SKU ids must match the Bazaar panel.
+
+- `POST /stores/bazaar/subscriptions` `{sku, purchase_token}` (the user's
+  token): after a purchase and on restore; safe to repeat. Shop asks Bazaar
+  (`GET {BAZAAR_API_BASE}/applications/{package}/subscriptions/{sku}/purchases/{token}/`,
+  header `CAFEBAZAAR-PISHKHAN-API-SECRET`). A subscription still inside its
+  period grants a saas enrollment of `dictation_seconds` that ends with the
+  period. Answers: 200 `{status, valid_until, auto_renewing, ...}`; 402
+  `purchase_not_found`; 409 `purchase_taken` (the token belongs to another
+  account; the first sender owns it); 400 `unknown_product` /
+  `product_mismatch`; 503 `bazaar_unavailable` / `bazaar_not_configured`
+  (the app sends it again). When Bazaar confirmed but saas refused the grant,
+  the purchase is saved as due and the renewal job grants it on its next pass.
+- **Once per period.** The enrollment key is
+  `bazaar:<purchase token>:<period end ms>`; saas returns the same enrollment
+  for a repeated key.
+- **Renewal job** (`apps/bazaar/renewal.py`, every
+  `BAZAAR_RENEWAL_INTERVAL_SECONDS`): asks Bazaar again 6 h before a period
+  ends, then every 15 min until 1 h after it, then every 2 h. A later end is a
+  new period and is granted. Not renewed 3 days after the end (or renewal
+  turned off and the end passed): `expired`. Bazaar no longer knows the
+  purchase: `revoked`. Granted seconds are never taken back. Failed checks
+  back off (5 min doubling, at most 1 h). Off without
+  `BAZAAR_PISHKHAN_API_SECRET`.
+- **Logs:** `bazaar.subscription_recorded`, `bazaar.period_granted`,
+  `bazaar.verify_failed`, `bazaar.purchase_taken`, `bazaar.check_failed`,
+  `bazaar.subscription_expired`, `bazaar.subscription_revoked`,
+  `bazaar.renewal_pass`. Records: MongoDB collection `bazaar_subscriptions`
+  (one per purchase token, with its periods and enrollment ids).
+- **Known limits.** Bazaar's subscription answer carries no developer
+  payload, so a token is bound to the first account that sends it. A refund
+  does not remove seconds already granted. This lives in Shop for now; the
+  store plan names a separate Bazaar gateway service, which this module can
+  move into unchanged.
+
