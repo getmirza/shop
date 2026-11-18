@@ -86,7 +86,7 @@ async def paid_page(status: str | None = Query(None, max_length=20)) -> HTMLResp
     if status == "SUCCESS":
         title = "پرداخت انجام شد"
         text = (
-            "بستهٔ شما به حسابتان اضافه شد. "
+            "بستهٔ شما تا چند دقیقهٔ دیگر به حسابتان اضافه می‌شود. "
             "به کیبورد برگردید تا ساعت‌های باقی‌مانده را ببینید."
         )
     elif status in ("INIT", "PENDING"):
@@ -97,7 +97,10 @@ async def paid_page(status: str | None = Query(None, max_length=20)) -> HTMLResp
         )
     else:
         title = "پرداخت انجام نشد"
-        text = "پولی از حسابتان کم نشد. می‌توانید از کیبورد دوباره خرید کنید."
+        text = (
+            "اگر پولی از حسابتان کم شده، تا چند دقیقهٔ دیگر بسته اضافه می‌شود "
+            "یا پول به حسابتان برمی‌گردد. می‌توانید از کیبورد دوباره خرید کنید."
+        )
     return HTMLResponse(
         PAGE.format(title=escape(title), text=escape(text), link=APP_LINK)
     )

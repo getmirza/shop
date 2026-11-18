@@ -213,3 +213,19 @@ async def test_the_return_page_says_how_the_payment_went(
     assert f"<h1>{title}</h1>" in response.text
     assert 'href="app.getmirza.keyboard:/paid"' in response.text
     assert "<script>" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_every_copy_of_a_package_follows_the_plan() -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    plan = services.plan_of("dictation_1h_monthly")
+    fields = services.product_fields(plan) | {"unit_price": Decimal(1)}
+    copies = [
+        await Product(tenant_id=tenant_id, user_id="shop", **fields).save()
+        for _ in range(2)
+    ]
+
+    await services.product_for(tenant_id, plan)
+
+    for copy in copies:
+        assert (await Product.get_by_uid(copy.uid)).unit_price == Decimal(990_000)

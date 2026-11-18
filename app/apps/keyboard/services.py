@@ -36,7 +36,8 @@ _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
 
 def return_url() -> str:
-    return f"{Settings.shop_public_url.rstrip('/')}{Settings.base_path}{RETURN_PATH}"
+    # The same root as the rest of the purchase's links (basket validate).
+    return f"{Settings.core_url.rstrip('/')}{Settings.base_path}{RETURN_PATH}"
 
 
 def plan_of(sku: str) -> Plan:
@@ -67,24 +68,27 @@ def product_fields(plan: Plan) -> dict[str, object]:
 async def product_for(tenant_id: str, plan: Plan) -> Product:
     """The tenant's Product for ``plan``: made on first use, kept equal to it."""
     fields = product_fields(plan)
-    product = await Product.find_one({
+    products = await Product.find({
         "tenant_id": tenant_id,
         "meta_data.keyboard_sku": plan.sku,
         "is_deleted": False,
-    })
-    if product is None:
+    }).to_list()
+    if not products:
         return await Product(tenant_id=tenant_id, user_id="shop", **fields).save()
-    stale = (
-        product.unit_price != plan.price_irr
-        or product.plan_duration != PLAN_DAYS
-        or [(b.asset, b.quota) for b in product.bundles or []]
-        != [(ASSET, Decimal(plan.seconds))]
-    )
-    if stale:
-        for name, value in fields.items():
-            setattr(product, name, value)
-        await product.save()
-    return product
+    # Two first purchases at once may each make one: keep every copy equal to
+    # the plan, so none is left at an old price.
+    for product in products:
+        stale = (
+            product.unit_price != plan.price_irr
+            or product.plan_duration != PLAN_DAYS
+            or [(b.asset, b.quota) for b in product.bundles or []]
+            != [(ASSET, Decimal(plan.seconds))]
+        )
+        if stale:
+            for name, value in fields.items():
+                setattr(product, name, value)
+            await product.save()
+    return products[0]
 
 
 async def start_purchase(
