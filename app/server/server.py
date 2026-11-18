@@ -7,6 +7,8 @@ from fastapi_mongo_base.core import app_factory
 from apps.basket.routes import router as basket_router
 from apps.bazaar import renewal as bazaar_renewal
 from apps.bazaar.routes import router as bazaar_router
+from apps.keyboard.routes import public_router as keyboard_public_router
+from apps.keyboard.routes import router as keyboard_router
 from apps.product.routes import public_router as product_public_router
 from apps.product.routes import router as product_router
 from apps.purchase import reconciler as payment_reconciler
@@ -52,10 +54,12 @@ for router in [
     rewards_router,
     reconciler_router,
     bazaar_router,
+    keyboard_router,
 ]:
     server_router.include_router(router)
 
 app.include_router(product_public_router, prefix=config.Settings.base_path)
+app.include_router(keyboard_public_router, prefix=config.Settings.base_path)
 app.include_router(server_router, prefix=config.Settings.base_path)
 
 _openapi_schema = app.openapi()
