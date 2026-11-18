@@ -52,10 +52,9 @@ router = KeyboardRouter(prefix="/keyboard", tags=["keyboard"]).router
 # what the query says; the app reads the real hours left itself.
 public_router = APIRouter()
 
-APP_LINK = (
-    "intent://#Intent;action=android.intent.action.MAIN;"
-    "category=android.intent.category.LAUNCHER;package=app.getmirza.keyboard;end"
-)
+# The keyboard app's own link (its sign-in return scheme): opens its settings,
+# where the hours left are shown.
+APP_LINK = "app.getmirza.keyboard:/paid"
 
 PAGE = """<!doctype html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">

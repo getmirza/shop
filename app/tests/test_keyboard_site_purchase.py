@@ -211,5 +211,5 @@ async def test_the_return_page_says_how_the_payment_went(
 
     assert response.status_code == 200
     assert f"<h1>{title}</h1>" in response.text
-    assert "package=app.getmirza.keyboard" in response.text
+    assert 'href="app.getmirza.keyboard:/paid"' in response.text
     assert "<script>" not in response.text
