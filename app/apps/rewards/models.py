@@ -9,6 +9,8 @@ from pymongo import ASCENDING, IndexModel
 
 from server.config import Settings
 
+from .schemas import ClientGift, check_client_gifts
+
 
 class GiftCode(TenantScopedEntity):
     code: str
@@ -108,6 +110,32 @@ class SignupRewardGrant(TenantScopedEntity):
         ]
 
 
+class ClientGiftGrant(TenantScopedEntity):
+    """
+    One row per person and app whose gift took a place in the app's budget.
+
+    It only keeps the budget count exact when USSO repeats an event. Whether
+    the person has the gift is SaaS's answer (its idempotency key), not this.
+    """
+
+    client_id: str
+    user_id: str
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("tenant_id", ASCENDING),
+                    ("client_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                ],
+                unique=True,
+            ),
+        ]
+
+
 class RewardBudget(TenantScopedEntity):
     """Spending cap and running total (coins) of one reward campaign."""
 
@@ -149,6 +177,9 @@ class RewardSettings(TenantScopedEntity):
         default_factory=lambda: Decimal(Settings.signup_coins)
     )
     signup_days: int = Field(default_factory=lambda: int(Settings.signup_days))
+    # Gift for the first sign-in to an app, by USSO client id. Empty by
+    # default: which app gives what is data, set through the settings API.
+    client_gifts: dict[str, ClientGift] = Field(default_factory=dict)
 
     @field_validator(
         "reward_coins",
@@ -160,6 +191,12 @@ class RewardSettings(TenantScopedEntity):
     @classmethod
     def validate_reward_coins(cls, value: Decimal) -> Decimal:
         return decimal_amount(value)
+
+    @field_validator("client_gifts")
+    @classmethod
+    def validate_client_gifts(cls, value: dict[str, ClientGift]) -> dict:
+        check_client_gifts(value)
+        return value
 
     @classmethod
     async def get_or_create(cls, tenant_id: str) -> Self:
