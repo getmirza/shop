@@ -6,16 +6,18 @@ from fastapi_mongo_base.utils.usso.principals import (
     is_service_user,
 )
 
-from . import services, webhooks
+from . import client_gifts, services, webhooks
 from .budget import REFERRAL_CAMPAIGN, set_cap
 from .models import GiftCode, RewardSettings
 from .schemas import (
+    ClientGiftResult,
     GiftCodeCreateSchema,
     GiftCodeRedeemSchema,
     GiftCodeSchema,
     RedeemResult,
     RewardSettingsSchema,
     RewardSettingsUpdateSchema,
+    USSOClientWebhookSchema,
     USSOReferWebhookSchema,
     USSOUserWebhookSchema,
 )
@@ -63,6 +65,12 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
             self.receive_usso_signup,
             methods=["POST"],
             status_code=204,
+        )
+        self.router.add_api_route(
+            "/webhooks/usso-client",
+            self.receive_usso_client,
+            methods=["POST"],
+            response_model=ClientGiftResult,
         )
 
     async def create_gift_code(
@@ -144,6 +152,17 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
     ) -> None:
         webhooks.verify_usso_webhook_secret(x_webhook_secret)
         await webhooks.grant_signup_reward(data.tenant_id, data)
+
+    async def receive_usso_client(
+        self,
+        data: USSOClientWebhookSchema,
+        x_webhook_secret: str | None = Header(
+            default=None,
+            alias="X-Webhook-Secret",
+        ),
+    ) -> ClientGiftResult:
+        webhooks.verify_usso_webhook_secret(x_webhook_secret)
+        return await client_gifts.grant_client_gift(data)
 
 
 router = RewardsRouter(prefix="/rewards").router
