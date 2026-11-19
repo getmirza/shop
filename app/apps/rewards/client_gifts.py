@@ -6,16 +6,17 @@ client). The reward settings say which app gives what (``client_gifts``); the
 gift is a personal SaaS enrollment.
 
 - **Once.** SaaS keeps one enrollment per idempotency key, so the key from the
-  gift's template is the only guard. Nothing is recorded here: a repeated
-  event asks SaaS again and gets the saved gift back. A key SaaS holds with
-  other terms (409) is a gift already given elsewhere, and is done as well.
+  gift's template is the guard. Every delivery asks SaaS, a repeated one too,
+  and gets the saved gift back. A key SaaS holds with other terms (409) is a
+  gift already given elsewhere, and is done as well.
 - **Answers.** 200 when there is nothing more to do (given, already given, or
   nothing to give). 503 when the gift could not be confirmed: USSO keeps the
   event and sends it again.
 - **Budget.** A gift's ``budget`` caps how many are given, counted in the
-  campaign ``client_gift:<client id>``. A delivery that USSO repeats after
-  this service already answered is counted again, so the count can be a
-  little above the gifts given, never below.
+  campaign ``client_gift:<client id>``. SaaS answers a repeat like a first
+  request, so a ``ClientGiftGrant`` row per person and app says who already
+  has a place in the budget: only the delivery that makes the row takes one,
+  and gives both back when SaaS does not confirm. A repeat never takes one.
 """
 
 import logging
@@ -23,13 +24,14 @@ from decimal import Decimal
 
 import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
+from pymongo.errors import DuplicateKeyError
 
 from server.config import Settings
 from utils.accounting import AccountingClient
 from utils.saas import AcquisitionType, EnrollmentCreateSchema
 
 from .budget import release, reserve, set_cap
-from .models import RewardSettings
+from .models import ClientGiftGrant, RewardSettings
 from .schemas import ClientGift, ClientGiftResult, USSOClientWebhookSchema
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,17 @@ def _result(
 ) -> ClientGiftResult:
     _log(status, reason, payload, level)
     return ClientGiftResult(status=status, reason=reason)
+
+
+async def _claim(
+    tenant_id: str, client_id: str, user_id: str
+) -> ClientGiftGrant | None:
+    """The person's new row for this app; None when an earlier delivery made it."""
+    row = ClientGiftGrant(tenant_id=tenant_id, client_id=client_id, user_id=user_id)
+    try:
+        return await row.save()
+    except DuplicateKeyError:
+        return None
 
 
 async def _within_budget(tenant_id: str, client_id: str, gift: ClientGift) -> bool:
@@ -101,7 +114,11 @@ async def grant_client_gift(payload: USSOClientWebhookSchema) -> ClientGiftResul
     gift = settings.client_gifts.get(client_id)
     if gift is None:
         return _result("skipped", "no_gift_for_client", payload, logging.INFO)
-    if not await _within_budget(tenant_id, client_id, gift):
+    # Only the delivery that makes the row takes a place in the budget.
+    claim = await _claim(tenant_id, client_id, user_id)
+    if claim and not await _within_budget(tenant_id, client_id, gift):
+        # No row is kept: a delivery after the cap is raised can still give.
+        await claim.delete()
         return _result("skipped", "budget_exhausted", payload, logging.WARNING)
 
     enrollment = EnrollmentCreateSchema(
@@ -122,9 +139,12 @@ async def grant_client_gift(payload: USSOClientWebhookSchema) -> ClientGiftResul
     try:
         created = await _enroll(tenant_id, enrollment)
     except BaseException as error:
-        # Not confirmed (also when the request is cancelled): the gift goes
-        # back to the budget, and the next delivery asks SaaS again.
-        await release(tenant_id, campaign_of(client_id), _ONE_GIFT)
+        # Not confirmed (also when the request is cancelled): this delivery's
+        # place in the budget and its row go back, so the next one takes them
+        # again. A repeat leaves those of the first delivery as they are.
+        if claim:
+            await release(tenant_id, campaign_of(client_id), _ONE_GIFT)
+            await claim.delete()
         if not isinstance(error, Exception):
             raise
         _log("failed", _fault(error), payload, logging.ERROR)
@@ -133,8 +153,11 @@ async def grant_client_gift(payload: USSOClientWebhookSchema) -> ClientGiftResul
             "client_gift_not_confirmed",
             "The gift could not be confirmed; send the event again",
         ) from error
-    if not created:
+    if claim and not created:
+        # Given elsewhere: no place in the budget. The row stays, so a repeat
+        # takes none either.
         await release(tenant_id, campaign_of(client_id), _ONE_GIFT)
+    if not (claim and created):
         return _result("granted", "already_granted", payload, logging.INFO)
     return _result("granted", "created", payload, logging.INFO)
 

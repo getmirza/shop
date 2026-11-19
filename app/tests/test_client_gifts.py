@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from apps.rewards import client_gifts
-from apps.rewards.models import RewardBudget, RewardSettings
+from apps.rewards.models import ClientGiftGrant, RewardBudget, RewardSettings
 from apps.rewards.schemas import ClientGift
 from server.config import Settings
 from tests.test_rewards_routes import patch_user
@@ -94,6 +94,15 @@ async def _spent(tenant_id: str) -> Decimal | None:
     return None if budget is None else budget.spent
 
 
+async def _claimed(tenant_id: str, user_id: str = "user-1") -> bool:
+    row = await ClientGiftGrant.find_one({
+        "tenant_id": tenant_id,
+        "client_id": KEYBOARD,
+        "user_id": user_id,
+    })
+    return row is not None
+
+
 async def test_first_sign_in_makes_one_enrollment_with_the_template_key(
     client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -140,17 +149,50 @@ async def test_repeated_event_asks_saas_with_the_same_request_and_is_granted(
     event = _event(tenant_id)
 
     first = await client.post(URL, json=event, headers=HEADERS)
-    FakeSaas.status = 200  # saas answers a repeated key with the saved gift
     second = await client.post(URL, json=event, headers=HEADERS)
 
     assert (first.status_code, second.status_code) == (200, 200)
-    assert second.json()["status"] == "granted"
-    # No local guard: saas's key decides. Both requests must be the same, or
-    # saas would refuse the second as a different enrollment.
+    assert first.json() == {"status": "granted", "reason": "created"}
+    assert second.json() == {"status": "granted", "reason": "already_granted"}
+    # saas's key decides, also for a repeat (the first delivery may have
+    # stopped before saas was asked). Both requests must be the same, or saas
+    # would refuse the second as a different enrollment.
     one, two = (dict(post["json"]) for post in FakeSaas.posts)
     one.pop("start_at")
     two.pop("start_at")
     assert one == two
+
+
+async def test_repeated_events_use_the_budget_once_per_person(
+    client: httpx.AsyncClient,
+) -> None:
+    tenant_id = await _tenant_with_gift(budget=2)
+
+    for user_id in ("user-a", "user-a", "user-a", "user-b", "user-b"):
+        answer = await client.post(
+            URL, json=_event(tenant_id, user_id), headers=HEADERS
+        )
+        assert answer.json()["status"] == "granted"
+
+    # A cap of 2 gives 2 people the gift, however often USSO repeats.
+    assert await _spent(tenant_id) == 2
+    third = await client.post(URL, json=_event(tenant_id, "user-c"), headers=HEADERS)
+    assert third.json() == {"status": "skipped", "reason": "budget_exhausted"}
+    assert not await _claimed(tenant_id, "user-c")
+
+
+async def test_fault_on_a_repeat_keeps_the_first_delivery_s_budget(
+    client: httpx.AsyncClient,
+) -> None:
+    tenant_id = await _tenant_with_gift(budget=1)
+    await client.post(URL, json=_event(tenant_id), headers=HEADERS)
+    FakeSaas.status = 502
+
+    repeat = await client.post(URL, json=_event(tenant_id), headers=HEADERS)
+
+    assert repeat.status_code == 503
+    assert await _claimed(tenant_id)
+    assert await _spent(tenant_id) == 1
 
 
 async def test_key_already_used_with_other_terms_is_done_not_an_error(
@@ -166,7 +208,12 @@ async def test_key_already_used_with_other_terms_is_done_not_an_error(
     assert response.json() == {"status": "granted", "reason": "already_granted"}
     assert "client_gift granted user=user-1" in caplog.text
     assert "reason=already_granted" in caplog.text
-    # This gift was not given here, so it does not use the budget.
+    # This gift was not given here, so it does not use the budget; the person
+    # is still recorded, so a repeat does not take from the budget either.
+    assert await _spent(tenant_id) == 0
+    assert await _claimed(tenant_id)
+    repeat = await client.post(URL, json=_event(tenant_id), headers=HEADERS)
+    assert repeat.json() == {"status": "granted", "reason": "already_granted"}
     assert await _spent(tenant_id) == 0
 
 
@@ -240,6 +287,7 @@ async def test_saas_fault_answers_5xx_so_usso_sends_the_event_again(
     assert failed.status_code == 503, failed.text
     assert "client_gift failed user=user-1" in caplog.text
     assert await _spent(tenant_id) == 0
+    assert not await _claimed(tenant_id)
 
     # The redelivery, once saas is well, gives the gift (the one budget slot
     # was given back).
@@ -369,6 +417,24 @@ async def test_settings_refuse_a_gift_that_cannot_work(
         {KEYBOARD: {**WEEK, "idempotency_key_template": "t:{user_id}:{nope}"}},
         {KEYBOARD: {**WEEK, "idempotency_key_template": "t:{user_id.x}"}},
         {KEYBOARD: {**WEEK, "idempotency_key_template": "{user_id}"}},
+        # Only the plain placeholders: a width could make the key too long
+        # for saas, which would then refuse every gift.
+        {KEYBOARD: {**WEEK, "idempotency_key_template": "trial:{user_id:>300}"}},
+        {KEYBOARD: {**WEEK, "idempotency_key_template": "trial:{user_id!r}"}},
+        {
+            KEYBOARD: {
+                **WEEK,
+                "idempotency_key_template": "trial:{client_id:5}{user_id}",
+            }
+        },
+        # 220 + a 36-character user id is above saas's 255.
+        {KEYBOARD: {**WEEK, "idempotency_key_template": "t" * 220 + "{user_id}"}},
+        {
+            "c" * 100: {
+                **WEEK,
+                "idempotency_key_template": "t" * 150 + "{client_id}{user_id}",
+            }
+        },
         {KEYBOARD: {**WEEK, "bundles": []}},
         {KEYBOARD: {**WEEK, "duration_days": 0}},
         {KEYBOARD: {**WEEK, "budget": -1}},
@@ -395,3 +461,9 @@ def test_key_template_may_name_the_client() -> None:
     assert gift.key_for(user_id="u1", client_id=KEYBOARD) == f"gift:{KEYBOARD}:u1"
     with pytest.raises(ValidationError):
         ClientGift(**{**WEEK, "idempotency_key_template": "trial:{}"})
+
+
+def test_longest_key_that_saas_accepts_is_allowed() -> None:
+    template = "t" * 219 + "{user_id}"  # 219 + a 36-character user id = 255
+
+    assert ClientGift(**{**WEEK, "idempotency_key_template": template})

@@ -9,7 +9,7 @@ from pymongo import ASCENDING, IndexModel
 
 from server.config import Settings
 
-from .schemas import ClientGift, check_client_ids
+from .schemas import ClientGift, check_client_gifts
 
 
 class GiftCode(TenantScopedEntity):
@@ -110,6 +110,32 @@ class SignupRewardGrant(TenantScopedEntity):
         ]
 
 
+class ClientGiftGrant(TenantScopedEntity):
+    """
+    One row per person and app whose gift took a place in the app's budget.
+
+    It only keeps the budget count exact when USSO repeats an event. Whether
+    the person has the gift is SaaS's answer (its idempotency key), not this.
+    """
+
+    client_id: str
+    user_id: str
+
+    class Settings(BaseEntity.Settings):
+        __abstract__ = False
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("tenant_id", ASCENDING),
+                    ("client_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                ],
+                unique=True,
+            ),
+        ]
+
+
 class RewardBudget(TenantScopedEntity):
     """Spending cap and running total (coins) of one reward campaign."""
 
@@ -169,7 +195,7 @@ class RewardSettings(TenantScopedEntity):
     @field_validator("client_gifts")
     @classmethod
     def validate_client_gifts(cls, value: dict[str, ClientGift]) -> dict:
-        check_client_ids(value)
+        check_client_gifts(value)
         return value
 
     @classmethod

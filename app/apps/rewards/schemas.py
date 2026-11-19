@@ -12,7 +12,10 @@ from utils.saas import Bundle
 
 # SaaS accepts an idempotency key of 8 to 255 characters.
 _KEY_MIN_LENGTH = 8
+_KEY_MAX_LENGTH = 255
 _KEY_FIELDS = {"user_id", "client_id"}
+# A user id is a UUID: the longest key is measured with one of that length.
+_LONGEST_USER_ID = "u" * 36
 
 
 class GiftCodeCreateSchema(BaseModel):
@@ -54,8 +57,9 @@ class ClientGift(BaseModel):
     bundles: list[Bundle] = Field(min_length=1)
     duration_days: int = Field(ge=1)
     # The SaaS idempotency key: the gift is given once per key. It may use
-    # {user_id} and {client_id}; two apps with the same key share one gift.
-    idempotency_key_template: str = Field(max_length=200)
+    # {user_id} and {client_id}, written just so (no width, no conversion);
+    # two apps with the same key share one gift.
+    idempotency_key_template: str
     # The most gifts this app may give in total; None means no limit.
     budget: int | None = Field(default=None, ge=0)
 
@@ -63,16 +67,22 @@ class ClientGift(BaseModel):
     @classmethod
     def validate_key_template(cls, value: str) -> str:
         try:
-            fields = {name for _, name, _, _ in Formatter().parse(value) if name}
-            shortest = value.format(user_id="u", client_id="c")
-        except (ValueError, LookupError, AttributeError) as error:
+            parts = [part for part in Formatter().parse(value) if part[1] is not None]
+        except ValueError as error:
             raise ValueError("The key template is not a valid format") from error
-        if "user_id" not in fields or not fields <= _KEY_FIELDS:
+        plain = all(
+            name in _KEY_FIELDS and not spec and conversion is None
+            for _, name, spec, conversion in parts
+        )
+        if not plain or "user_id" not in {name for _, name, _, _ in parts}:
             raise ValueError(
-                "The key template must use {user_id} and may use {client_id}"
+                "The key template must use {user_id} and may use {client_id}, "
+                "with nothing else inside the braces"
             )
-        if len(shortest) < _KEY_MIN_LENGTH:
+        if len(value.format(user_id="u", client_id="c")) < _KEY_MIN_LENGTH:
             raise ValueError("The key template is too short")
+        if len(value.format(user_id=_LONGEST_USER_ID, client_id="")) > _KEY_MAX_LENGTH:
+            raise ValueError("The key template is too long")
         return value
 
     def key_for(self, *, user_id: str, client_id: str) -> str:
@@ -81,11 +91,15 @@ class ClientGift(BaseModel):
         )
 
 
-def check_client_ids(gifts: dict[str, ClientGift] | None) -> None:
-    """Client ids are keys of a stored document: no dot, no leading dollar."""
-    for client_id in gifts or {}:
+def check_client_gifts(gifts: dict[str, ClientGift] | None) -> None:
+    """Refuse a client id that cannot be stored, or whose key SaaS refuses."""
+    for client_id, gift in (gifts or {}).items():
+        # Client ids are keys of a stored document: no dot, no leading dollar.
         if not client_id or "." in client_id or client_id.startswith("$"):
             raise ValueError(f"Client id {client_id!r} cannot be used as a key")
+        key = gift.key_for(user_id=_LONGEST_USER_ID, client_id=client_id)
+        if len(key) > _KEY_MAX_LENGTH:
+            raise ValueError(f"The key of client {client_id!r} is too long")
 
 
 class RewardSettingsSchema(TenantScopedEntitySchema):
@@ -129,7 +143,7 @@ class RewardSettingsUpdateSchema(BaseModel):
     def validate_client_gifts(
         cls, value: dict[str, ClientGift] | None
     ) -> dict[str, ClientGift] | None:
-        check_client_ids(value)
+        check_client_gifts(value)
         return value
 
     @field_validator(
