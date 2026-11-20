@@ -15,16 +15,15 @@ dotenv.load_dotenv()
 
 
 def _myket_sku_map() -> dict[str, str]:
-    default = {sku: sku for sku in PLANS}
-    try:
-        configured = json.loads(os.getenv("MYKET_SKU_MAP", ""))
-    except json.JSONDecodeError:
-        return default
+    raw = os.getenv("MYKET_SKU_MAP", "").strip()
+    if not raw:
+        return {sku: sku for sku in PLANS}
+    # A wrong map would sell the wrong hours: refuse to start instead of guessing.
+    configured = json.loads(raw)
     if not isinstance(configured, dict) or not all(
-        isinstance(key, str) and isinstance(value, str)
-        for key, value in configured.items()
+        isinstance(key, str) and value in PLANS for key, value in configured.items()
     ):
-        return default
+        raise ValueError("MYKET_SKU_MAP must map Myket SKUs to catalog SKUs")
     return configured
 
 

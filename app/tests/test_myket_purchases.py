@@ -350,3 +350,16 @@ async def test_expired_purchase_and_logs_expose_no_secrets(
     assert ACCESS_TOKEN not in caplog.text
     assert purchase not in caplog.text
     assert FakeSaas.posts == []
+
+
+def test_sku_map_from_env_and_bad_map_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.config import _myket_sku_map
+
+    monkeypatch.setenv("MYKET_SKU_MAP", json.dumps({"panel_5h": SKU}))
+    assert _myket_sku_map() == {"panel_5h": SKU}
+    for bad in ("not json", "[]", json.dumps({"panel_5h": "no_such_plan"})):
+        monkeypatch.setenv("MYKET_SKU_MAP", bad)
+        with pytest.raises(ValueError):
+            _myket_sku_map()
