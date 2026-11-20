@@ -144,3 +144,20 @@ subscriptions of online dictation (`apps/bazaar/catalog.py`):
   store plan names a separate Bazaar gateway service, which this module can
   move into unchanged.
 
+## Myket keyboard packs
+
+The Myket build sells the same three keyboard dictation packs as consumable
+products. After a successful purchase, the app calls
+`POST /stores/myket/purchases` with `{sku, purchase_token}`, then consumes the
+product in Myket. Each verified purchase token creates one 30-day saas
+enrollment of `dictation_seconds`; retries use the same `myket:<token>`
+idempotency key and never grant a second enrollment.
+
+Responses use 402 for a missing, invalid, or expired purchase; 409 when the
+token already belongs to another user; 400 for an unknown or mismatched SKU;
+and 503 when Myket, configuration, or the saas grant is unavailable. Logs use
+`myket.purchase verified`, `myket.purchase refused`, and
+`myket.purchase failed`, with only the last six token characters. Configure
+`MYKET_ACCESS_TOKEN` only in the server environment, plus
+`MYKET_PACKAGE_NAME`, `MYKET_API_BASE`, and optional JSON `MYKET_SKU_MAP`.
+

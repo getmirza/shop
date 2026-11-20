@@ -1,13 +1,31 @@
 """FastAPI server configuration."""
 
 import dataclasses
+import json
 import os
 from pathlib import Path
+from typing import ClassVar
 
 import dotenv
 from fastapi_mongo_base.core import config
 
+from apps.bazaar.catalog import PLANS
+
 dotenv.load_dotenv()
+
+
+def _myket_sku_map() -> dict[str, str]:
+    default = {sku: sku for sku in PLANS}
+    try:
+        configured = json.loads(os.getenv("MYKET_SKU_MAP", ""))
+    except json.JSONDecodeError:
+        return default
+    if not isinstance(configured, dict) or not all(
+        isinstance(key, str) and isinstance(value, str)
+        for key, value in configured.items()
+    ):
+        return default
+    return configured
 
 
 @dataclasses.dataclass
@@ -79,6 +97,14 @@ class Settings(config.Settings):
     bazaar_renewal_interval_seconds: int = int(
         os.getenv("BAZAAR_RENEWAL_INTERVAL_SECONDS", "300")
     )
+    # Myket consumable keyboard packs (apps/myket). The access token is a
+    # server-only secret.
+    myket_api_base: str = os.getenv(
+        "MYKET_API_BASE", "https://developer.myket.ir/api/partners"
+    )
+    myket_package_name: str = os.getenv("MYKET_PACKAGE_NAME", "app.getmirza.qalam")
+    myket_access_token: str = os.getenv("MYKET_ACCESS_TOKEN", "")
+    myket_sku_map: ClassVar[dict[str, str]] = _myket_sku_map()
     # Payment reconciler: settles purchases whose payer never came back.
     reconciler_enabled: bool = os.getenv("SHOP_RECONCILER_ENABLED", "true").lower() in {
         "1",
