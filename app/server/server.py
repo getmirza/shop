@@ -9,6 +9,7 @@ from apps.bazaar import renewal as bazaar_renewal
 from apps.bazaar.routes import router as bazaar_router
 from apps.keyboard.routes import public_router as keyboard_public_router
 from apps.keyboard.routes import router as keyboard_router
+from apps.myket.routes import router as myket_router
 from apps.product.routes import public_router as product_public_router
 from apps.product.routes import router as product_router
 from apps.purchase import reconciler as payment_reconciler
@@ -54,6 +55,7 @@ for router in [
     rewards_router,
     reconciler_router,
     bazaar_router,
+    myket_router,
     keyboard_router,
 ]:
     server_router.include_router(router)
