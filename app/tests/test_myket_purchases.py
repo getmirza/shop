@@ -168,7 +168,7 @@ async def test_verified_purchase_grants_one_month_over_http(
     assert call.headers["X-Access-Token"] == ACCESS_TOKEN
     assert json.loads(call.content) == {"tokenId": purchase}
     assert call.url.path.endswith(
-        f"/applications/app.getmirza.qalam/purchases/products/{SKU}/verify"
+        f"/applications/app.getmirza.keyboard/purchases/products/{SKU}/verify"
     )
     [grant] = FakeSaas.posts
     assert grant["idempotency_key"] == f"myket:{purchase}"

@@ -101,7 +101,7 @@ class Settings(config.Settings):
     myket_api_base: str = os.getenv(
         "MYKET_API_BASE", "https://developer.myket.ir/api/partners"
     )
-    myket_package_name: str = os.getenv("MYKET_PACKAGE_NAME", "app.getmirza.qalam")
+    myket_package_name: str = os.getenv("MYKET_PACKAGE_NAME", "app.getmirza.keyboard")
     myket_access_token: str = os.getenv("MYKET_ACCESS_TOKEN", "")
     myket_sku_map: ClassVar[dict[str, str]] = _myket_sku_map()
     # Payment reconciler: settles purchases whose payer never came back.
