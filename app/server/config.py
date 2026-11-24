@@ -10,6 +10,7 @@ import dotenv
 from fastapi_mongo_base.core import config
 
 from apps.bazaar.catalog import PLANS
+from apps.keyboard.coins import COIN_PACKS
 
 dotenv.load_dotenv()
 
@@ -17,11 +18,12 @@ dotenv.load_dotenv()
 def _myket_sku_map() -> dict[str, str]:
     raw = os.getenv("MYKET_SKU_MAP", "").strip()
     if not raw:
-        return {sku: sku for sku in PLANS}
+        return {sku: sku for sku in (*PLANS, *COIN_PACKS)}
     # A wrong map would sell the wrong hours: refuse to start instead of guessing.
     configured = json.loads(raw)
     if not isinstance(configured, dict) or not all(
-        isinstance(key, str) and value in PLANS for key, value in configured.items()
+        isinstance(key, str) and (value in PLANS or value in COIN_PACKS)
+        for key, value in configured.items()
     ):
         raise ValueError("MYKET_SKU_MAP must map Myket SKUs to catalog SKUs")
     return configured

@@ -24,6 +24,7 @@ from apps.basket.models import Basket
 from apps.basket.schemas import BasketItemSchema, BasketStatusEnum
 from apps.basket.services import create_checkout_basket_url
 from apps.bazaar.catalog import ASSET, PLANS, Plan
+from apps.keyboard.coins import COIN_PACKS, CoinPack
 from apps.product.models import Product
 from apps.product.schemas import ItemType
 from server.config import Settings
@@ -91,12 +92,37 @@ async def product_for(tenant_id: str, plan: Plan) -> Product:
     return products[0]
 
 
+async def coin_product_for(tenant_id: str, pack: CoinPack) -> Product:
+    """The catalog coin package of ``pack`` (the site's own product and price)."""
+    products = await Product.find({
+        "tenant_id": tenant_id,
+        "status": "active",
+        "is_deleted": False,
+        "meta_data.catalog": True,
+        "item_type": ItemType.saas_package.value,
+    }).to_list()
+    for product in products:
+        bundles = product.bundles or []
+        if [(b.asset, Decimal(str(b.quota))) for b in bundles] == [
+            ("coin", Decimal(pack.coins))
+        ]:
+            return product
+    raise BaseHTTPException(
+        404,
+        "package_not_on_sale",
+        f"No catalog coin package of {pack.coins} coins",
+        message={"en": "This package is not on sale", "fa": "این بسته فروخته نمی‌شود"},
+    )
+
+
 async def start_purchase(
     *, tenant_id: str, user_id: str, sku: str
 ) -> tuple[str, str | None]:
     """A basket of one keyboard package and its gateway link: (url, purchase id)."""
-    plan = plan_of(sku)
-    product = await product_for(tenant_id, plan)
+    if sku in COIN_PACKS:
+        product = await coin_product_for(tenant_id, COIN_PACKS[sku])
+    else:
+        product = await product_for(tenant_id, plan_of(sku))
     item = BasketItemSchema.model_validate(product.model_dump())
     basket = await Basket(
         tenant_id=tenant_id,

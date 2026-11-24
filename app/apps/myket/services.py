@@ -2,12 +2,15 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from pymongo.errors import DuplicateKeyError
 
 from apps.bazaar.catalog import ASSET, PLANS, Plan
+from apps.keyboard.coins import ASSET as COIN_ASSET
+from apps.keyboard.coins import COIN_PACKS, CoinPack
 from server.config import Settings
 from utils.accounting import AccountingClient
 from utils.saas import AcquisitionType, Bundle, EnrollmentCreateSchema
@@ -29,9 +32,11 @@ def _error(status_code: int, error_code: str, detail: str) -> BaseHTTPException:
     return BaseHTTPException(status_code, error_code, detail)
 
 
-def _plan(myket_sku: str) -> Plan:
+def _plan(myket_sku: str) -> Plan | CoinPack:
     catalog_sku = Settings.myket_sku_map.get(myket_sku)
-    plan = PLANS.get(catalog_sku) if catalog_sku is not None else None
+    plan: Plan | CoinPack | None = None
+    if catalog_sku is not None:
+        plan = PLANS.get(catalog_sku) or COIN_PACKS.get(catalog_sku)
     if plan is None:
         raise _error(400, "unknown_product", "Unknown Myket product")
     return plan
@@ -41,7 +46,7 @@ def _taken() -> BaseHTTPException:
     return _error(409, "purchase_taken", "This purchase belongs to another account")
 
 
-def _mismatch(record: MyketPurchase, plan: Plan) -> BaseHTTPException:
+def _mismatch(record: MyketPurchase, plan: Plan | CoinPack) -> BaseHTTPException:
     return _error(
         400,
         "product_mismatch",
@@ -130,7 +135,9 @@ async def _ask(
         raise _unavailable() from error
 
 
-def _validate_record(record: MyketPurchase | None, user_id: str, plan: Plan) -> None:
+def _validate_record(
+    record: MyketPurchase | None, user_id: str, plan: Plan | CoinPack
+) -> None:
     if record is not None and record.user_id != user_id:
         raise _taken()
     if record is not None and record.sku != plan.sku:
@@ -166,8 +173,11 @@ async def verify(
         return record
 
     result = await _ask(user_id=user_id, myket_sku=sku, purchase_token=purchase_token)
-    expire_at = result.purchase_time + PURCHASE_DURATION
-    if expire_at <= datetime.now(UTC):
+    # A monthly pack ends 30 days after its purchase; coins do not expire.
+    expire_at = (
+        result.purchase_time + PURCHASE_DURATION if isinstance(plan, Plan) else None
+    )
+    if expire_at is not None and expire_at <= datetime.now(UTC):
         logger.warning(
             "myket.purchase refused user=%s sku=%s trace=%s token_tail=%s "
             "reason=expired",
@@ -235,20 +245,30 @@ async def verify(
     return record
 
 
-async def _grant(record: MyketPurchase, plan: Plan, expire_at: datetime) -> None:
+async def _grant(
+    record: MyketPurchase, plan: Plan | CoinPack, expire_at: datetime | None
+) -> None:
+    if isinstance(plan, CoinPack):
+        # Coins never expire; the store's price is not known here (see coins.py).
+        bundle = Bundle(asset=COIN_ASSET, quota=plan.coins)
+        price, expires = Decimal(0), None
+        currency: dict[str, str] = {}
+    else:
+        bundle = Bundle(asset=ASSET, quota=plan.seconds, unit="second")
+        price, expires = plan.price_irr, expire_at
+        currency = {"currency": "IRR"}
     enrollment = EnrollmentCreateSchema(
         user_id=record.user_id,
         workspace_id=None,
-        bundles=[Bundle(asset=ASSET, quota=plan.seconds, unit="second")],
-        price=plan.price_irr,
-        expire_at=expire_at,
+        bundles=[bundle],
+        price=price,
+        expire_at=expires,
         acquisition_type=AcquisitionType.purchased,
         meta_data={
             "source": "myket_purchase",
             "sku": plan.sku,
             "purchase_id": record.uid,
-            "currency": "IRR",
-        },
+        } | currency,
         idempotency_key=record.idempotency_key,
     )
     async with AccountingClient(record.tenant_id) as accounting:

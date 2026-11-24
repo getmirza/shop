@@ -8,6 +8,7 @@ pending purchase, saas creates one enrollment per idempotency key.
 import asyncio
 from decimal import Decimal
 from typing import ClassVar, Self
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -20,6 +21,7 @@ from apps.basket import services as basket_services
 from apps.basket.models import Basket
 from apps.keyboard import services
 from apps.product.models import Product
+from apps.product.schemas import ItemType
 from apps.purchase.models import Purchase
 
 
@@ -117,9 +119,62 @@ async def test_an_unknown_package_is_refused(
 ) -> None:
     as_user(monkeypatch, f"tenant-{uuid4()}", "buyer")
 
-    response = await client.post("/keyboard/purchases", json={"sku": "coins_100"})
+    response = await client.post(
+        "/keyboard/purchases", json={"sku": "dictation_99h_monthly"}
+    )
 
     assert response.status_code == 400
+    assert gateway == []
+
+
+@pytest.fixture
+def live_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.basket import pricing
+    from utils.fx import CoinRate
+
+    rate = CoinRate(usd_irr=Decimal("2700000"), coin_usd=Decimal("0.01"))
+    monkeypatch.setattr(pricing, "coin_rate", AsyncMock(return_value=rate))
+
+
+@pytest.mark.asyncio
+async def test_a_coin_pack_is_bought_at_the_catalog_price(
+    gateway: list[Basket],
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    live_rate: None,
+) -> None:
+    tenant_id = f"tenant-{uuid4()}"
+    as_user(monkeypatch, tenant_id, "buyer")
+    pack = await Product(
+        tenant_id=tenant_id,
+        user_id="shop",
+        name="1200 coins",
+        unit_price=Decimal(1),
+        currency="IRR",
+        item_type=ItemType.saas_package,
+        bundles=[{"asset": "coin", "quota": 1200}],
+        meta_data={"catalog": True, "bonus_coins": 200},
+    ).save()
+
+    response = await client.post("/keyboard/purchases", json={"sku": "coins_1200"})
+
+    assert response.status_code == 200, response.text
+    [basket] = gateway
+    [item] = basket.items.values()
+    assert item.uid == pack.uid
+    # The paid 1000 coins at the live rate, the site's own price (bonus is free).
+    assert basket.amount == Decimal(27_000_000)
+
+
+@pytest.mark.asyncio
+async def test_a_coin_pack_not_on_sale_is_404(
+    gateway: list[Basket], client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    as_user(monkeypatch, f"tenant-{uuid4()}", "buyer")
+
+    response = await client.post("/keyboard/purchases", json={"sku": "coins_300"})
+
+    assert response.status_code == 404
     assert gateway == []
 
 
