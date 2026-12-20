@@ -284,3 +284,80 @@ async def test_every_copy_of_a_package_follows_the_plan() -> None:
 
     for copy in copies:
         assert (await Product.get_by_uid(copy.uid)).unit_price == Decimal(990_000)
+
+
+@pytest.fixture
+def dollar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """USD = 2 700 000 rial, a coin = 1 cent: one coin costs 27 000 rial."""
+    from utils.fx import CoinRate
+
+    async def rate() -> CoinRate:
+        await asyncio.sleep(0)
+        return CoinRate(usd_irr=Decimal(2_700_000), coin_usd=Decimal("0.01"))
+
+    monkeypatch.setattr(services, "coin_rate", rate)
+
+
+@pytest.mark.asyncio
+async def test_custom_credit_is_a_year_of_minutes_at_1_2_coins_each(
+    gateway: list[Basket],
+    dollar: None,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    as_user(monkeypatch, f"tenant-{uuid4()}", "buyer")
+
+    quote = await client.get("/keyboard/credit-quote", params={"minutes": 100})
+    response = await client.post("/keyboard/credit-purchases", json={"minutes": 100})
+
+    assert quote.json() == {"minutes": 100, "price_irr": 3_240_000}  # 120 coins
+    assert response.status_code == 200, response.text
+    [basket] = gateway
+    assert basket.amount == Decimal(3_240_000)
+    assert basket.workspace_id is None
+    [item] = basket.items.values()
+    assert item.plan_duration == 365
+    assert [(b["asset"], Decimal(str(b["quota"]))) for b in item.bundles] == [
+        ("dictation_seconds", Decimal(6000))
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [0, 29, 6001])
+async def test_custom_credit_outside_the_range_is_refused(
+    gateway: list[Basket],
+    dollar: None,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    minutes: int,
+) -> None:
+    as_user(monkeypatch, f"tenant-{uuid4()}", "buyer")
+
+    response = await client.post("/keyboard/credit-purchases", json={"minutes": minutes})
+
+    assert response.status_code in {400, 422}
+    assert gateway == []
+
+
+@pytest.mark.asyncio
+async def test_custom_credit_follows_the_dollar_rate_on_each_purchase(
+    gateway: list[Basket],
+    dollar: None,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant = f"tenant-{uuid4()}"
+    as_user(monkeypatch, tenant, "buyer")
+    await client.post("/keyboard/credit-purchases", json={"minutes": 50})
+    from utils.fx import CoinRate
+
+    async def dearer() -> CoinRate:
+        await asyncio.sleep(0)
+        return CoinRate(usd_irr=Decimal(3_000_000), coin_usd=Decimal("0.01"))
+
+    monkeypatch.setattr(services, "coin_rate", dearer)
+    await client.post("/keyboard/credit-purchases", json={"minutes": 50})
+
+    assert [b.amount for b in gateway] == [Decimal(1_620_000), Decimal(1_800_000)]
+    products = await Product.find({"tenant_id": tenant}).to_list()
+    assert len(products) == 1

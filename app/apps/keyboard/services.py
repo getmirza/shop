@@ -28,10 +28,18 @@ from apps.keyboard.coins import COIN_PACKS, CoinPack
 from apps.product.models import Product
 from apps.product.schemas import ItemType
 from server.config import Settings
+from utils.fx import coin_rate
 
 logger = logging.getLogger("shop.keyboard")
 
 PLAN_DAYS = 30
+# «اعتبار دلخواه» (owner, 20 Dec 2026): a year of minutes the buyer chooses, at
+# 1.2 coins (1.2 cents, at the live dollar rate) a minute: the keyboard minute
+# is as dear as the general Mirza credit's, plus the owner's margin.
+CREDIT_DAYS = 365
+CREDIT_COINS_PER_MINUTE = Decimal("1.2")
+CREDIT_MIN_MINUTES = 30
+CREDIT_MAX_MINUTES = 6000
 RETURN_PATH = "/keyboard/paid"
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
@@ -140,3 +148,81 @@ async def start_purchase(
         basket.purchase_id,
     )
     return url, basket.purchase_id
+
+
+def credit_minutes(minutes: int) -> int:
+    if not CREDIT_MIN_MINUTES <= minutes <= CREDIT_MAX_MINUTES:
+        raise BaseHTTPException(
+            status_code=400,
+            error_code="credit_out_of_range",
+            detail=f"Minutes must be {CREDIT_MIN_MINUTES}..{CREDIT_MAX_MINUTES}",
+            message={
+                "en": "This number of minutes is not on sale",
+                "fa": "این تعداد دقیقه فروخته نمی‌شود",
+            },
+        )
+    return minutes
+
+
+async def credit_price_irr(minutes: int) -> Decimal:
+    """Rial price of ``minutes`` of custom credit at today's dollar rate."""
+    rate = await coin_rate()
+    return rate.irr_price(CREDIT_COINS_PER_MINUTE * credit_minutes(minutes))
+
+
+def credit_fields(minutes: int, price_irr: Decimal) -> dict[str, object]:
+    count = str(minutes).translate(_FA_DIGITS)
+    return {
+        "name": f"اعتبار دلخواه دیکتهٔ آنلاین کیبرد، {count} دقیقه در سال",
+        "unit_price": price_irr,
+        "currency": "IRR",
+        "item_type": ItemType.saas_package,
+        "plan_duration": CREDIT_DAYS,
+        "bundles": [{"asset": ASSET, "quota": minutes * 60, "unit": "second"}],
+        "meta_data": {"keyboard_sku": f"dictation_credit_{minutes}m_yearly"},
+    }
+
+
+async def credit_product_for(
+    tenant_id: str, minutes: int, price_irr: Decimal
+) -> Product:
+    """The tenant's Product for ``minutes``: made on first use, repriced each time."""
+    fields = credit_fields(minutes, price_irr)
+    sku = fields["meta_data"]["keyboard_sku"]  # type: ignore[index]
+    products = await Product.find({
+        "tenant_id": tenant_id,
+        "meta_data.keyboard_sku": sku,
+        "is_deleted": False,
+    }).to_list()
+    if not products:
+        return await Product(tenant_id=tenant_id, user_id="shop", **fields).save()
+    for product in products:
+        for name, value in fields.items():
+            setattr(product, name, value)
+        await product.save()
+    return products[0]
+
+
+async def start_credit_purchase(
+    *, tenant_id: str, user_id: str, minutes: int
+) -> tuple[str, str | None, Decimal]:
+    """A basket of ``minutes`` of custom credit: (gateway url, purchase id, price)."""
+    price = await credit_price_irr(minutes)
+    product = await credit_product_for(tenant_id, minutes, price)
+    item = BasketItemSchema.model_validate(product.model_dump())
+    basket = await Basket(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        callback_url=return_url(),
+        status=BasketStatusEnum.active,
+    ).save()
+    await basket.add_basket_item(item, exclusive=True)
+    url = await create_checkout_basket_url(basket, return_url())
+    logger.info(
+        "keyboard credit purchase started user=%s minutes=%d price=%s basket=%s",
+        user_id,
+        minutes,
+        price,
+        basket.uid,
+    )
+    return url, basket.purchase_id, price
