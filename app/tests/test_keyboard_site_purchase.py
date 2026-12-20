@@ -295,7 +295,10 @@ def dollar(monkeypatch: pytest.MonkeyPatch) -> None:
         await asyncio.sleep(0)
         return CoinRate(usd_irr=Decimal(2_700_000), coin_usd=Decimal("0.01"))
 
+    from apps.basket import pricing
+
     monkeypatch.setattr(services, "coin_rate", rate)
+    monkeypatch.setattr(pricing, "coin_rate", rate)
 
 
 @pytest.mark.asyncio
@@ -340,24 +343,49 @@ async def test_custom_credit_outside_the_range_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_custom_credit_follows_the_dollar_rate_on_each_purchase(
+async def test_custom_credit_is_priced_from_the_rate_at_each_checkout(
     gateway: list[Basket],
-    dollar: None,
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tenant = f"tenant-{uuid4()}"
-    as_user(monkeypatch, tenant, "buyer")
-    await client.post("/keyboard/credit-purchases", json={"minutes": 50})
+    from apps.basket import pricing
     from utils.fx import CoinRate
 
-    async def dearer() -> CoinRate:
-        await asyncio.sleep(0)
-        return CoinRate(usd_irr=Decimal(3_000_000), coin_usd=Decimal("0.01"))
+    tenant = f"tenant-{uuid4()}"
+    as_user(monkeypatch, tenant, "buyer")
+    usd = {"irr": Decimal(2_700_000)}
 
-    monkeypatch.setattr(services, "coin_rate", dearer)
+    async def rate() -> CoinRate:
+        await asyncio.sleep(0)
+        return CoinRate(usd_irr=usd["irr"], coin_usd=Decimal("0.01"))
+
+    monkeypatch.setattr(services, "coin_rate", rate)
+    monkeypatch.setattr(pricing, "coin_rate", rate)
+    await client.post("/keyboard/credit-purchases", json={"minutes": 50})
+    usd["irr"] = Decimal(3_000_000)
     await client.post("/keyboard/credit-purchases", json={"minutes": 50})
 
     assert [b.amount for b in gateway] == [Decimal(1_620_000), Decimal(1_800_000)]
     products = await Product.find({"tenant_id": tenant}).to_list()
     assert len(products) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_kept_basket_of_custom_credit_is_repriced_at_checkout(
+    gateway: list[Basket],
+    dollar: None,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apps.basket import pricing
+
+    tenant = f"tenant-{uuid4()}"
+    as_user(monkeypatch, tenant, "buyer")
+    await client.post("/keyboard/credit-purchases", json={"minutes": 100})
+    [basket] = gateway
+    [item] = basket.items.values()
+    item.unit_price = Decimal(1)  # a stale price kept in an old basket
+
+    await pricing.reprice_coin_items(basket.items.values())
+
+    assert item.unit_price == Decimal(3_240_000)

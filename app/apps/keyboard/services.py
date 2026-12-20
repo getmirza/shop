@@ -166,8 +166,8 @@ def credit_minutes(minutes: int) -> int:
 
 async def credit_price_irr(minutes: int) -> Decimal:
     """Rial price of ``minutes`` of custom credit at today's dollar rate."""
-    rate = await coin_rate()
-    return rate.irr_price(CREDIT_COINS_PER_MINUTE * credit_minutes(minutes))
+    coins = CREDIT_COINS_PER_MINUTE * credit_minutes(minutes)
+    return (await coin_rate()).irr_price(coins)
 
 
 def credit_fields(minutes: int, price_irr: Decimal) -> dict[str, object]:
@@ -179,14 +179,19 @@ def credit_fields(minutes: int, price_irr: Decimal) -> dict[str, object]:
         "item_type": ItemType.saas_package,
         "plan_duration": CREDIT_DAYS,
         "bundles": [{"asset": ASSET, "quota": minutes * 60, "unit": "second"}],
-        "meta_data": {"keyboard_sku": f"dictation_credit_{minutes}m_yearly"},
+        "meta_data": {
+            "keyboard_sku": f"dictation_credit_{minutes}m_yearly",
+            # The basket prices this line from the live rate at every checkout
+            # (apps/basket/pricing.py), so an old basket never keeps an old price.
+            "credit_coins": str(CREDIT_COINS_PER_MINUTE * minutes),
+        },
     }
 
 
 async def credit_product_for(
     tenant_id: str, minutes: int, price_irr: Decimal
 ) -> Product:
-    """The tenant's Product for ``minutes``: made on first use, repriced each time."""
+    """The tenant's Product for ``minutes``: made on first use; the basket prices it."""
     fields = credit_fields(minutes, price_irr)
     sku = fields["meta_data"]["keyboard_sku"]  # type: ignore[index]
     products = await Product.find({
@@ -196,10 +201,6 @@ async def credit_product_for(
     }).to_list()
     if not products:
         return await Product(tenant_id=tenant_id, user_id="shop", **fields).save()
-    for product in products:
-        for name, value in fields.items():
-            setattr(product, name, value)
-        await product.save()
     return products[0]
 
 
@@ -222,7 +223,7 @@ async def start_credit_purchase(
         "keyboard credit purchase started user=%s minutes=%d price=%s basket=%s",
         user_id,
         minutes,
-        price,
+        basket.amount,
         basket.uid,
     )
     return url, basket.purchase_id, price
