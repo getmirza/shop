@@ -68,3 +68,72 @@ async def notify_bot_charged(basket: object) -> None:
         logger.exception(
             "Could not notify the bot about purchase %s", basket.purchase_id
         )
+
+
+def _item_quantity(quantity: Decimal) -> str:
+    text = format(Decimal(quantity), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+async def _post_owner_notice(payload: dict[str, object], purchase_id: str) -> None:
+    """Best effort: the payment is already done, so a failure is only logged."""
+    if not Settings.bot_webhook_api_key:
+        logger.warning("BOT_WEBHOOK_API_KEY is not set; owner not notified")
+        return
+    try:
+        async with httpx.AsyncClient(
+            base_url=Settings.bot_base_url.rstrip("/"),
+            headers={"x-api-key": Settings.bot_webhook_api_key},
+            timeout=10,
+        ) as client:
+            response = await client.post("/billing/owner-payment-notice", json=payload)
+            response.raise_for_status()
+    except Exception:
+        logger.exception("Could not notify the owner about payment %s", purchase_id)
+
+
+async def notify_owner_payment(basket: object) -> None:
+    """Tell the owner who paid, how much and for what (paid baskets only)."""
+    if Decimal(basket.amount) <= 0:
+        return
+    purchase_id = basket.purchase_id or basket.uid
+    await _post_owner_notice(
+        {
+            "user_id": basket.user_id,
+            "purchase_id": purchase_id,
+            "amount": format(Decimal(basket.amount), "f"),
+            "currency": str(basket.currency),
+            "items": [
+                {"name": item.name, "quantity": _item_quantity(item.quantity)}
+                for item in basket.items.values()
+            ],
+        },
+        purchase_id,
+    )
+
+
+async def notify_owner_store_payment(
+    *,
+    source: str,
+    user_id: str,
+    purchase_id: str,
+    item_name: str,
+    amount: Decimal | None = None,
+) -> None:
+    """
+    Tell the owner about a Bazaar or Myket purchase.
+
+    ``source`` is the store's Persian name. ``amount`` is in rials; ``None``
+    when the store's price is not known (Myket coin packs).
+    """
+    await _post_owner_notice(
+        {
+            "user_id": user_id,
+            "purchase_id": purchase_id,
+            "amount": "" if amount is None else format(amount, "f"),
+            "currency": "IRR",
+            "source": source,
+            "items": [{"name": item_name, "quantity": "1"}],
+        },
+        purchase_id,
+    )

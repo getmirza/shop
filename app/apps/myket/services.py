@@ -8,6 +8,7 @@ import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from pymongo.errors import DuplicateKeyError
 
+from apps.basket.notify import notify_owner_store_payment
 from apps.bazaar.catalog import ASSET, PLANS, Plan
 from apps.keyboard.coins import ASSET as COIN_ASSET
 from apps.keyboard.coins import COIN_PACKS, CoinPack
@@ -281,3 +282,10 @@ async def _grant(
         record.enrollment_id = response.json().get("uid")
     record.granted_at = datetime.now(UTC)
     await record.save()
+    await notify_owner_store_payment(
+        source="مایکت",
+        user_id=record.user_id,
+        purchase_id=record.uid,
+        item_name=plan.sku,
+        amount=None if isinstance(plan, CoinPack) else plan.price_irr,
+    )
