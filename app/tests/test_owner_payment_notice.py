@@ -102,3 +102,28 @@ async def test_owner_is_told_once_per_delivery(
     await basket_services.fulfil_basket(basket)
 
     assert owner.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_store_purchase_names_the_store_and_unknown_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+    _serve(monkeypatch, lambda r: seen.append(r) or httpx.Response(200))
+    monkeypatch.setattr(Settings, "bot_webhook_api_key", "bot-key")
+
+    await notify.notify_owner_store_payment(
+        source="مایکت", user_id="user-1", purchase_id="m1", item_name="coins_100"
+    )
+    await notify.notify_owner_store_payment(
+        source="بازار",
+        user_id="user-1",
+        purchase_id="b1",
+        item_name="dictation_1h_monthly",
+        amount=Decimal(990000),
+    )
+
+    myket, bazaar = (json.loads(r.content) for r in seen)
+    assert (myket["source"], myket["amount"]) == ("مایکت", "")
+    assert (bazaar["source"], bazaar["amount"]) == ("بازار", "990000")
+    assert bazaar["items"] == [{"name": "dictation_1h_monthly", "quantity": "1"}]

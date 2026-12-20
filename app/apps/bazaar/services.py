@@ -26,6 +26,7 @@ import httpx
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 from pymongo.errors import DuplicateKeyError
 
+from apps.basket.notify import notify_owner_store_payment
 from server.config import Settings
 from utils.accounting import AccountingClient
 from utils.saas import AcquisitionType, Bundle, EnrollmentCreateSchema
@@ -297,6 +298,13 @@ async def _grant(record: BazaarSubscription, valid_until: datetime) -> None:
             idempotency_key=key,
             granted_at=now_utc(),
         )
+    )
+    await notify_owner_store_payment(
+        source="بازار",
+        user_id=record.user_id,
+        purchase_id=key,
+        item_name=plan.sku,
+        amount=plan.price_irr,
     )
     logger.info(
         "bazaar.period_granted subscription=%s user=%s sku=%s seconds=%s "
