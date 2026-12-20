@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from fastapi_mongo_base.core.exceptions import BaseHTTPException
 
-from apps.basket.notify import notify_bot_charged
+from apps.basket.notify import notify_bot_charged, notify_owner_payment
 from apps.basket.pricing import reprice_coin_items
 from apps.product.models import Product
 from apps.product.schemas import is_for_sale
@@ -107,6 +107,7 @@ async def fulfil_basket(basket: Basket, *, save: bool = True) -> bool:
     if save:
         await basket.save()
     await notify_bot_charged(basket)
+    await notify_owner_payment(basket)
     return True
 
 
