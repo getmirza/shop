@@ -100,10 +100,9 @@ async def test_signup_failure_frees_dedup_and_budget_so_retry_can_pay() -> None:
     webhooks.AccountingClient = FakeClient
 
     assert await SignupRewardGrant.find_one({"tenant_id": tenant_id}) is None
-    budget = await RewardBudget.find_one({
-        "tenant_id": tenant_id,
-        "campaign_id": "signup",
-    })
+    budget = await RewardBudget.find_one(
+        {"tenant_id": tenant_id, "campaign_id": "signup"}
+    )
     assert budget is not None
     assert budget.spent == Decimal(0)
 
