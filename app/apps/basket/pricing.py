@@ -23,6 +23,9 @@ def coin_quota(item: object) -> Decimal | None:
         or any(meta.get(flag) is True for flag in _FIXED_PRICE_FLAGS)
     ):
         return None
+    credit = _credit_coins(meta)
+    if credit is not None:
+        return credit
     total = Decimal(0)
     for bundle in item.bundles:
         if bundle.get("asset") != COIN_ASSET:
@@ -31,6 +34,15 @@ def coin_quota(item: object) -> Decimal | None:
     # Bonus coins are a gift inside the bundle: only the paid coins are priced.
     total -= _bonus_coins(meta)
     return total if total > 0 else None
+
+
+def _credit_coins(meta: dict) -> Decimal | None:
+    """Coins the keyboard's custom credit is worth (price only; it delivers minutes)."""
+    try:
+        coins = Decimal(str(meta["credit_coins"]))
+    except (KeyError, ArithmeticError):
+        return None
+    return coins if coins.is_finite() and coins > 0 else None
 
 
 def _bonus_coins(meta: dict) -> Decimal:
