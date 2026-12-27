@@ -52,15 +52,12 @@ def _gift_enrollment(
 async def grant_signup_reward(
     tenant_id: str,
     payload: USSOUserWebhookSchema,
-    *,
-    tell_bot: bool = True,
 ) -> tuple[Decimal, int] | None:
     """
     Gift coins to a new user, once, despite webhook redelivery.
 
     Return the coins and days given now, or None when nothing was given (the
-    user already has this gift, or the budget is spent). ``tell_bot`` is off
-    when the bot itself asks: it puts the gift in its own welcome message.
+    user already has this gift, or the budget is spent).
     """
     grant = SignupRewardGrant(tenant_id=tenant_id, user_id=payload.user_id)
     try:
@@ -108,7 +105,6 @@ async def grant_signup_reward(
         source="signup",
         coins=coins,
         days=days,
-        tell_bot=tell_bot,
     )
     return coins, days
 

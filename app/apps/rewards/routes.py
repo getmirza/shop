@@ -5,6 +5,7 @@ from fastapi_mongo_base.utils.usso.principals import (
     is_service_request,
     is_service_user,
 )
+from usso import authorization
 
 from . import client_gifts, services, webhooks
 from .budget import REFERRAL_CAMPAIGN, set_cap
@@ -127,19 +128,23 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
         USSO announces a new account only after a login it verified itself.
         The bot makes accounts from a messenger id, with no such login, so
         those accounts never got the gift; the bot asks for it here instead.
+        The user is told as for any signup gift (in the app and by the bot).
+
+        Only a caller holding the ``create`` scope may ask. The owner rule of
+        ``authorize`` is left out on purpose: with it a signed-in user could
+        ask for their own gift without the verified login USSO waits for.
         """
         user = await self.get_user(request)
-        if not (is_service_request(request) or is_service_user(user)):
-            raise ForbiddenError()
-        await self.authorize(
+        if not authorization.check_access(
+            user_scopes=user.scopes or [],
+            resource_path=self.resource_path,
             action="create",
-            user=user,
-            filter_data={"user_id": data.user_id},
-        )
+            filters={"user_id": data.user_id},
+        ):
+            raise ForbiddenError()
         gift = await webhooks.grant_signup_reward(
             user.tenant_id,
             USSOUserWebhookSchema(tenant_id=user.tenant_id, user_id=data.user_id),
-            tell_bot=False,
         )
         if gift is None:
             return SignupGiftResult(granted=False)

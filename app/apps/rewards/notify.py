@@ -94,10 +94,9 @@ async def notify_user_gift(
     source: str,
     coins: Decimal,
     days: int,
-    tell_bot: bool = True,
 ) -> None:
     """Best effort: the coins are already granted, so a failure is only logged."""
-    if tell_bot and source in _BOT_GIFT_SOURCES:
+    if source in _BOT_GIFT_SOURCES:
         await _notify_bot_gift(user_id=user_id, source=source, coins=coins, days=days)
     title, message = gift_message(source=source, coins=coins, days=days)
     payload = {

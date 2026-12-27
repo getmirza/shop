@@ -54,7 +54,8 @@ class GiftCodeRedeemSchema(BaseModel):
 class SignupGiftRequest(BaseModel):
     """A service (the bot) asks for the signup gift of an account it created."""
 
-    user_id: str = Field(min_length=1)
+    # A USSO user id is a UUID (36 characters).
+    user_id: str = Field(min_length=1, max_length=64)
 
 
 class SignupGiftResult(BaseModel):

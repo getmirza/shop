@@ -283,12 +283,20 @@ def test_referral_reward_defaults_follow_env_settings(
     assert settings.referral_referrer_coins == Decimal(75)
 
 
-def _signup_gift_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
+def _signup_gift_fakes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Fake SaaS; return the gift notices the user would have been sent."""
+    notices: list[dict[str, object]] = []
+
+    async def record_notice(**kwargs: object) -> None:
+        await asyncio.sleep(0)
+        notices.append(kwargs)
+
     FakeAccountingClient.posts = []
     FakeAccountingClient.token_requests = []
     monkeypatch.setattr(Settings, "usso_webhook_secret", "correct-secret")
     monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
-    monkeypatch.setattr(webhooks, "notify_user_gift", _no_user_gift_notice)
+    monkeypatch.setattr(webhooks, "notify_user_gift", record_notice)
+    return notices
 
 
 @pytest.mark.asyncio
@@ -296,7 +304,7 @@ async def test_signup_gift_route_gives_a_service_made_account_its_gift_once(
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _signup_gift_fakes(monkeypatch)
+    notices = _signup_gift_fakes(monkeypatch)
     tenant_id = f"tenant-{uuid4()}"
     user_id = f"bot-user-{uuid4()}"
     patch_user(
@@ -305,15 +313,9 @@ async def test_signup_gift_route_gives_a_service_made_account_its_gift_once(
         user_id="bot-service",
         scopes=["create:finance/shop/reward"],
     )
-    # The bot signs its calls with an API key, as it does to redeem a code.
-    as_service = {"x-api-key": "bot-key"}
 
-    first = await client.post(
-        "/rewards/signup-gifts", json={"user_id": user_id}, headers=as_service
-    )
-    second = await client.post(
-        "/rewards/signup-gifts", json={"user_id": user_id}, headers=as_service
-    )
+    first = await client.post("/rewards/signup-gifts", json={"user_id": user_id})
+    second = await client.post("/rewards/signup-gifts", json={"user_id": user_id})
     # The same account later signs in to an app: USSO announces it, no new gift.
     webhook = await client.post(
         "/rewards/webhooks/usso-signup",
@@ -331,17 +333,89 @@ async def test_signup_gift_route_gives_a_service_made_account_its_gift_once(
     assert gift["acquisition_type"] == "gifted"
     assert gift["meta_data"]["source"] == "signup"
     assert FakeAccountingClient.posts[0]["tenant_id"] == tenant_id
+    # The user is told once, as for a gift that came through USSO.
+    assert [(n["user_id"], n["source"]) for n in notices] == [(user_id, "signup")]
 
 
 @pytest.mark.asyncio
-async def test_signup_gift_route_rejects_an_end_user(
+@pytest.mark.parametrize(
+    ("caller", "scopes", "target", "headers"),
+    [
+        # A signed-in user asking for their own gift, also with a made-up key.
+        ("user-1", [], "user-1", {}),
+        ("user-1", [], "user-1", {"x-api-key": "anything"}),
+        ("user-1", [], "user-2", {"x-api-key": "anything"}),
+        # A service key that may read rewards but not give them.
+        ("bot-service", ["read:finance/shop/reward"], "user-1", {"x-api-key": "k"}),
+    ],
+)
+async def test_signup_gift_route_rejects_a_caller_without_the_create_scope(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    scopes: list[str],
+    target: str,
+    headers: dict[str, str],
+) -> None:
+    notices = _signup_gift_fakes(monkeypatch)
+    patch_user(
+        monkeypatch, tenant_id=f"tenant-{uuid4()}", user_id=caller, scopes=scopes
+    )
+
+    response = await client.post(
+        "/rewards/signup-gifts", json={"user_id": target}, headers=headers
+    )
+
+    assert response.status_code == 403
+    assert FakeAccountingClient.posts == []
+    assert notices == []
+
+
+@pytest.mark.asyncio
+async def test_signup_gift_route_refuses_an_id_too_long_to_be_a_user(
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _signup_gift_fakes(monkeypatch)
-    patch_user(monkeypatch, tenant_id=f"tenant-{uuid4()}", user_id="user-1")
+    patch_user(
+        monkeypatch,
+        tenant_id=f"tenant-{uuid4()}",
+        user_id="bot-service",
+        scopes=["create:finance/shop/reward"],
+    )
 
-    response = await client.post("/rewards/signup-gifts", json={"user_id": "user-1"})
+    response = await client.post("/rewards/signup-gifts", json={"user_id": "u" * 65})
 
-    assert response.status_code == 403
+    assert response.status_code == 422
     assert FakeAccountingClient.posts == []
+
+
+@pytest.mark.asyncio
+async def test_signup_gift_route_can_be_asked_again_after_saas_failed(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _signup_gift_fakes(monkeypatch)
+    tenant_id = f"tenant-{uuid4()}"
+    patch_user(
+        monkeypatch,
+        tenant_id=tenant_id,
+        user_id="bot-service",
+        scopes=["create:finance/shop/reward"],
+    )
+
+    class Down(FakeAccountingClient):
+        async def post(
+            self, *, url: str, json: dict[str, object]
+        ) -> FakeEnrollmentResponse:
+            raise httpx.ConnectError("saas is down")
+
+    monkeypatch.setattr(webhooks, "AccountingClient", Down)
+    with pytest.raises(httpx.ConnectError):
+        await client.post("/rewards/signup-gifts", json={"user_id": "user-9"})
+    monkeypatch.setattr(webhooks, "AccountingClient", FakeAccountingClient)
+
+    retry = await client.post("/rewards/signup-gifts", json={"user_id": "user-9"})
+
+    assert retry.json() == {"granted": True, "coins": "50", "days": 14}
+    assert len(FakeAccountingClient.posts) == 1
