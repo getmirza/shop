@@ -1,5 +1,5 @@
 """
-Keep lifespan shutdown cancellation out of Sentry.
+Keep expected conditions out of Sentry: shutdown noise and anonymous visits.
 
 When the process is stopped after startup finished, a cancelled ASGI lifespan
 task makes uvicorn log the CancelledError traceback at ERROR, and Sentry's
@@ -96,6 +96,26 @@ def event_is_lifespan_shutdown_cancel(event: Event, hint: Hint | None) -> bool:
     )
 
 
+def event_is_anonymous_request(hint: Hint | None) -> bool:
+    """
+    Return True for usso's log line about a request without valid credentials.
+
+    usso logs it at ERROR only when the caller passed raise_exception=False,
+    so anonymous is allowed there (the public pay link). Matched by function,
+    not by the "usso" logger, so its real errors are still reported.
+    """
+    record = hint.get("log_record") if isinstance(hint, dict) else None
+    return (
+        getattr(record, "name", None) == "usso"
+        and getattr(record, "funcName", None) == "_handle_exception"
+    )
+
+
+def drop_anonymous_request_event(event: Event, hint: Hint) -> Event | None:
+    """Drop usso's anonymous-request log line; keep every other event."""
+    return None if event_is_anonymous_request(hint) else event
+
+
 def drop_lifespan_shutdown_event(event: Event, hint: Hint) -> Event | None:
     """Drop lifespan shutdown cancellation; keep every other event."""
     if event_is_lifespan_shutdown_cancel(event, hint):
@@ -114,6 +134,8 @@ def install_sentry_filters() -> bool:
         return False
     if not sentry_sdk.get_client().is_active():
         return False
-    sentry_sdk.get_global_scope().add_event_processor(drop_lifespan_shutdown_event)
+    scope = sentry_sdk.get_global_scope()
+    scope.add_event_processor(drop_lifespan_shutdown_event)
+    scope.add_event_processor(drop_anonymous_request_event)
     _INSTALLED = True
     return True
