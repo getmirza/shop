@@ -14,6 +14,15 @@ class PurchaseRequest(BaseModel):
     sku: str = Field(min_length=1, max_length=100)
 
 
+class CreditRequest(BaseModel):
+    minutes: int = Field(ge=1, le=100_000)
+
+
+class CreditQuote(BaseModel):
+    minutes: int
+    price_irr: int
+
+
 class PurchaseLink(BaseModel):
     redirect_url: str
     purchase_id: str | None = None
@@ -37,11 +46,39 @@ class KeyboardRouter(usso_routes.AbstractTenantUSSORouter):
             methods=["POST"],
             response_model=PurchaseLink,
         )
+        self.router.add_api_route(
+            "/credit-quote",
+            self.credit_quote,
+            methods=["GET"],
+            response_model=CreditQuote,
+        )
+        self.router.add_api_route(
+            "/credit-purchases",
+            self.credit_purchase,
+            methods=["POST"],
+            response_model=PurchaseLink,
+        )
 
     async def purchase(self, request: Request, data: PurchaseRequest) -> PurchaseLink:
         user = await self.get_user(request)
         url, purchase_id = await services.start_purchase(
             tenant_id=user.tenant_id, user_id=user.user_id, sku=data.sku
+        )
+        return PurchaseLink(redirect_url=url, purchase_id=purchase_id)
+
+    async def credit_quote(
+        self, request: Request, minutes: int = Query(ge=1)
+    ) -> CreditQuote:
+        await self.get_user(request)
+        price = await services.credit_price_irr(minutes)
+        return CreditQuote(minutes=minutes, price_irr=int(price))
+
+    async def credit_purchase(
+        self, request: Request, data: CreditRequest
+    ) -> PurchaseLink:
+        user = await self.get_user(request)
+        url, purchase_id, _ = await services.start_credit_purchase(
+            tenant_id=user.tenant_id, user_id=user.user_id, minutes=data.minutes
         )
         return PurchaseLink(redirect_url=url, purchase_id=purchase_id)
 
