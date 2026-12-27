@@ -267,3 +267,24 @@ async def test_service_lifespan_marks_startup_after_base_startup(
     async with server.lifespan(server.app):
         assert seen == [False]
         assert sentry_filters._startup_complete
+
+
+def test_anonymous_request_is_not_reported_as_a_code_error(
+    sentry_events: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Regression (SHOP, issue 157): a buyer opening the public pay link has no
+    token. usso logs that at ERROR when the caller allows anonymous users,
+    which filed a Sentry event although the payment went through.
+    """
+    from usso.exceptions import _handle_exception
+
+    # Enabled in production; disabled here when an earlier import configured logging.
+    monkeypatch.setattr(logging.getLogger("usso"), "disabled", False)
+    _handle_exception(
+        "Unauthorized", message="No token provided", raise_exception=False
+    )
+    assert sentry_events == []
+
+    logging.getLogger("usso").error("usso server is unreachable")
+    assert len(sentry_events) == 1
