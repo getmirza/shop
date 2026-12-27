@@ -51,6 +51,20 @@ class GiftCodeRedeemSchema(BaseModel):
     workspace_id: str | None = None
 
 
+class SignupGiftRequest(BaseModel):
+    """A service (the bot) asks for the signup gift of an account it created."""
+
+    user_id: str = Field(min_length=1)
+
+
+class SignupGiftResult(BaseModel):
+    """``granted`` is False when the user already has the gift or none is left."""
+
+    granted: bool
+    coins: Decimal | None = None
+    days: int | None = None
+
+
 class ClientGift(BaseModel):
     """What a person gets the first time they sign in to one app (USSO client)."""
 

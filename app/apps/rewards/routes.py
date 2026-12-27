@@ -17,6 +17,8 @@ from .schemas import (
     RedeemResult,
     RewardSettingsSchema,
     RewardSettingsUpdateSchema,
+    SignupGiftRequest,
+    SignupGiftResult,
     USSOClientWebhookSchema,
     USSOReferWebhookSchema,
     USSOUserWebhookSchema,
@@ -41,6 +43,12 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
             self.redeem_gift_code,
             methods=["POST"],
             response_model=RedeemResult,
+        )
+        self.router.add_api_route(
+            "/signup-gifts",
+            self.grant_signup_gift,
+            methods=["POST"],
+            response_model=SignupGiftResult,
         )
         self.router.add_api_route(
             "/settings",
@@ -107,6 +115,35 @@ class RewardsRouter(usso_routes.AbstractTenantUSSORouter):
             redeeming_user_id=data.redeeming_user_id,
             workspace_id=data.workspace_id,
         )
+
+    async def grant_signup_gift(
+        self,
+        request: Request,
+        data: SignupGiftRequest,
+    ) -> SignupGiftResult:
+        """
+        Give the signup gift to an account a service created.
+
+        USSO announces a new account only after a login it verified itself.
+        The bot makes accounts from a messenger id, with no such login, so
+        those accounts never got the gift; the bot asks for it here instead.
+        """
+        user = await self.get_user(request)
+        if not (is_service_request(request) or is_service_user(user)):
+            raise ForbiddenError()
+        await self.authorize(
+            action="create",
+            user=user,
+            filter_data={"user_id": data.user_id},
+        )
+        gift = await webhooks.grant_signup_reward(
+            user.tenant_id,
+            USSOUserWebhookSchema(tenant_id=user.tenant_id, user_id=data.user_id),
+            tell_bot=False,
+        )
+        if gift is None:
+            return SignupGiftResult(granted=False)
+        return SignupGiftResult(granted=True, coins=gift[0], days=gift[1])
 
     async def get_reward_settings(self, request: Request) -> RewardSettings:
         user = await self.get_user(request)

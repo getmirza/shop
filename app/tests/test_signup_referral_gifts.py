@@ -208,3 +208,28 @@ async def test_bot_failure_does_not_stop_the_in_app_notification(
     )
 
     assert len(_notifications()) == 1
+
+
+@pytest.mark.asyncio
+async def test_signup_gift_tells_what_it_gave_and_can_leave_the_bot_message_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot_notices: list[dict[str, object]] = []
+
+    async def record(payload: dict[str, object]) -> None:  # ruff: ignore[unused-async]
+        bot_notices.append(payload)
+
+    monkeypatch.setattr(Settings, "bot_webhook_api_key", "bot-key")
+    monkeypatch.setattr(notify, "_post_bot_gift", record)
+    tenant_id = f"tenant-{uuid4()}"
+    payload = USSOUserWebhookSchema(tenant_id=tenant_id, user_id="user-bot")
+
+    first = await webhooks.grant_signup_reward(tenant_id, payload, tell_bot=False)
+    again = await webhooks.grant_signup_reward(tenant_id, payload, tell_bot=False)
+
+    assert first == (Decimal(50), 14)
+    assert again is None
+    assert len(_enrollments()) == 1
+    # The bot shows the gift in its own welcome; the in-app notice still goes.
+    assert bot_notices == []
+    assert len(_notifications()) == 1

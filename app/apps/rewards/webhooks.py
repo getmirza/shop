@@ -52,13 +52,21 @@ def _gift_enrollment(
 async def grant_signup_reward(
     tenant_id: str,
     payload: USSOUserWebhookSchema,
-) -> None:
-    """Gift coins to a newly activated user, once, despite webhook redelivery."""
+    *,
+    tell_bot: bool = True,
+) -> tuple[Decimal, int] | None:
+    """
+    Gift coins to a new user, once, despite webhook redelivery.
+
+    Return the coins and days given now, or None when nothing was given (the
+    user already has this gift, or the budget is spent). ``tell_bot`` is off
+    when the bot itself asks: it puts the gift in its own welcome message.
+    """
     grant = SignupRewardGrant(tenant_id=tenant_id, user_id=payload.user_id)
     try:
         await grant.save()
     except DuplicateKeyError:
-        return
+        return None
 
     settings = await RewardSettings.get_or_create(tenant_id)
     coins, days = settings.signup_coins, settings.signup_days
@@ -69,7 +77,7 @@ async def grant_signup_reward(
             tenant_id,
             payload.user_id,
         )
-        return
+        return None
 
     enrollment = _gift_enrollment(
         user_id=payload.user_id,
@@ -100,7 +108,9 @@ async def grant_signup_reward(
         source="signup",
         coins=coins,
         days=days,
+        tell_bot=tell_bot,
     )
+    return coins, days
 
 
 async def grant_referral_reward(
